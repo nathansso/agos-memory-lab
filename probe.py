@@ -600,6 +600,10 @@ def _context_sources(path: Path) -> dict[str, set[str]]:
     if not isinstance(chunks, list) or any(not isinstance(item, str) for item in chunks):
       raise ProbeError("support_context_sources_invalid")
     selected.update(item.split("#turn=", 1)[0] for item in chunks)
+    rounds = value.get("selected_round_ids", [])
+    if not isinstance(rounds, list) or any(not isinstance(item, str) for item in rounds):
+      raise ProbeError("support_context_sources_invalid")
+    selected.update(item.split("#round=", 1)[0] for item in rounds)
     if not selected:
       raise ProbeError("support_context_sources_missing")
     result[question_id] = selected

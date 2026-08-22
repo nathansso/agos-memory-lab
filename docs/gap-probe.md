@@ -242,6 +242,13 @@ Measured in this repository on 2026-08-21:
   moves source-preserving selection ahead of reader prompting in the experiment
   order; it does not claim that every preserved span guarantees a correct
   answer.
+- At the same 2,400-character, lexical, 100-candidate selection budget, exact
+  conversational rounds raise complete support from 7/26 to 11/26 and matched
+  evidence units from 9/42 to 21/42 (support receipt run ID
+  `c93081f6374…`). They recover all four single-session-user cases and four of
+  five assistant cases, but preference remains 0/5 and multi-session falls from
+  2/4 to 1/4. Exact values help, but ranking and cross-item packing are now the
+  next gates; this result does not justify a reader run yet.
 - One approved DeepSeek request targeted
   `https://api.deepseek.com/beta/chat/completions`, requested
   `deepseek-v4-flash`, allowed 64 output tokens, and had a `$0.001` hard cap.

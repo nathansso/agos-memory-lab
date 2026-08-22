@@ -610,6 +610,61 @@ def test_role_preserving_chunks_are_bounded_and_keep_session_identity(tmp_path: 
   assert "user: I graduated with a degree" in context["context"]
 
 
+def test_role_preserving_rounds_keep_exact_turns_and_session_identity(tmp_path: Path) -> None:
+  rounds = longmem._conversation_rounds(
+    (
+      longmem.Turn(role="assistant", content="preface"),
+      longmem.Turn(role="user", content="question one"),
+      longmem.Turn(role="assistant", content="answer one"),
+      longmem.Turn(role="user", content="question two"),
+      longmem.Turn(role="assistant", content="answer two"),
+    )
+  )
+  out = tmp_path / "rounds.json"
+  contexts = tmp_path / "round-contexts.jsonl"
+
+  _run(
+    "run",
+    "--file",
+    str(FIXTURE),
+    "--sha256",
+    FIXTURE_SHA256,
+    "--revision",
+    "fixture-v1",
+    "--source",
+    "rounds",
+    "--retriever",
+    "lexical",
+    "--candidates",
+    "20",
+    "--top-k",
+    "3",
+    "--chars",
+    "300",
+    "--out",
+    str(out),
+    "--contexts",
+    str(contexts),
+  )
+
+  receipt = json.loads(out.read_text())
+  context = json.loads(contexts.read_text().splitlines()[0])
+  degree = receipt["cases"][0]
+
+  assert tuple(tuple(turn.content for turn in value) for value in rounds) == (
+    ("preface",),
+    ("question one", "answer one"),
+    ("question two", "answer two"),
+  )
+  assert receipt["config"]["source"] == "rounds"
+  assert receipt["config"]["retriever_identity"]["text"] == "role-preserving rounds"
+  assert degree["selected_session_ids"][0] == "answer-1"
+  assert all("#round=" in round_id for round_id in degree["selected_round_ids"])
+  assert context["selected_round_ids"] == degree["selected_round_ids"]
+  assert "user: I graduated with a degree in Business Administration." in context["context"]
+  assert "assistant: Congratulations." in context["context"]
+
+
 def test_chunk_size_is_explicit_and_chunk_only(tmp_path: Path) -> None:
   base = (
     "run",

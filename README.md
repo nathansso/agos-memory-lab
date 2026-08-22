@@ -358,8 +358,25 @@ occurrence was selected. Requirements compose with AND; each requirement may
 list alternative source spans that compose with OR. Abstention cases are not
 applicable.
 
-The zero-call verbatim control retrieves bounded, role-prefixed source chunks
-while retaining the original session identity for recall:
+The source-preserving treatment retrieves complete conversational rounds. A
+round begins at a user turn and includes its following assistant turn(s); an
+assistant prefix before the first user turn remains a standalone round. Every
+item carries the session date and retains the original session identity for
+recall and support checks:
+
+```bash
+uv run python longmem.py run \
+  --dataset s \
+  --source rounds \
+  --retriever lexical \
+  --candidates 100 \
+  --top-k 100 \
+  --chars 2400 \
+  --contexts runs/rounds-2400-contexts.jsonl
+```
+
+The smaller zero-call verbatim control retrieves bounded, role-prefixed source
+chunks:
 
 ```bash
 uv run python longmem.py run \
@@ -376,7 +393,9 @@ uv run python longmem.py run \
 ```
 
 `--chunk-chars` is required for `--source chunks` and rejected for other
-sources. Existing session and memory lanes are unchanged.
+sources. Rounds and chunks both preserve exact source bytes; rounds preserve
+exchange context, while chunks enforce a fixed per-item ceiling. Existing
+session and memory lanes are unchanged.
 
 The three reader/judge endpoint profiles are below. Values in capitals are
 deployment facts that must be resolved without changing the fixed flags around

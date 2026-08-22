@@ -60,7 +60,7 @@ def test_check_support_requires_anchored_source_spans(tmp_path: Path) -> None:
       _context(
         "degree",
         "The degree was Business Administration.",
-        selected_occurrence_ids=["2:answer-1"],
+        selected_round_ids=["2:answer-1#round=0"],
       ),
       _context(
         "update",

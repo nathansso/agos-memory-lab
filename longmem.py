@@ -68,7 +68,7 @@ _CUTS = (1, 3, 5, 10, 50)
 _DEFAULT_DENSE_BATCH = 32
 _MAX_DENSE_BATCH = 256
 _Retriever = Literal["none", "recent", "full", "lexical", "oracle", "qdrant-dense", "qdrant-hybrid"]
-_Source = Literal["sessions", "chunks", "memories"]
+_Source = Literal["sessions", "rounds", "chunks", "memories"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -247,6 +247,8 @@ def _run(args: argparse.Namespace) -> None:
       if artifact is not None
       else _chunk_entries(case, max_chars=args.chunk_chars)
       if args.source == "chunks"
+      else _round_entries(case)
+      if args.source == "rounds"
       else _session_entries(case)
     )
     for case in cases
@@ -286,6 +288,8 @@ def _run(args: argparse.Namespace) -> None:
         if artifact is not None
         else "role-preserving chunks"
         if args.source == "chunks"
+        else "role-preserving rounds"
+        if args.source == "rounds"
         else "full turns"
         if args.dense_full_turns
         else "user turns"
@@ -321,6 +325,8 @@ def _run(args: argparse.Namespace) -> None:
         if artifact is not None
         else "role-preserving chunks"
         if args.source == "chunks"
+        else "role-preserving rounds"
+        if args.source == "rounds"
         else "user turns"
       ),
     )
@@ -405,14 +411,15 @@ def _run(args: argparse.Namespace) -> None:
         raw_benchmark_ids = tuple(by_id[source_id].benchmark_id for source_id in raw_ids)
         selected_ids = kernel["selected_occurrence_ids"]
         selected_benchmark_ids = tuple(by_id[source_id].benchmark_id for source_id in selected_ids)
-        if args.source == "chunks":
+        if args.source in {"chunks", "rounds"}:
           raw_benchmark_ids = _unique(raw_benchmark_ids)
           selected_benchmark_ids = _unique(selected_benchmark_ids)
-          context_ids = {"selected_chunk_ids": selected_ids}
+          unit = "chunk" if args.source == "chunks" else "round"
+          context_ids = {f"selected_{unit}_ids": selected_ids}
           result_ids = {
-            "retrieved_chunk_ids": raw_ids,
+            f"retrieved_{unit}_ids": raw_ids,
             "retrieved_session_ids": raw_benchmark_ids,
-            "selected_chunk_ids": selected_ids,
+            f"selected_{unit}_ids": selected_ids,
             "selected_session_ids": selected_benchmark_ids,
           }
         else:
@@ -517,6 +524,8 @@ def _run(args: argparse.Namespace) -> None:
     config = {**config, "source": "memories", "artifact": artifact.identity}
   elif args.source == "chunks":
     config = {**config, "source": "chunks", "chunk_chars": args.chunk_chars}
+  elif args.source == "rounds":
+    config = {**config, "source": "rounds"}
   if args.episodes:
     config = {**config, "episodes": args.episodes}
   if args.dense_full_turns:
@@ -688,6 +697,35 @@ def _chunk_entries(case: Case, *, max_chars: int) -> tuple[Entry, ...]:
     for turn_index, turn in enumerate(session.turns)
     for chunk_index, content in enumerate(_turn_chunks(turn, max_chars=max_chars))
   )
+
+
+def _round_entries(case: Case) -> tuple[Entry, ...]:
+  return tuple(
+    Entry(
+      source_id=f"{session.source_id}#round={round_index}",
+      benchmark_id=session.benchmark_id,
+      text=content,
+      at=session.at,
+      content=content,
+      revision=session.date,
+    )
+    for session in case.sessions
+    for round_index, turns in enumerate(_conversation_rounds(session.turns))
+    if (content := "\n".join(f"{turn.role}: {turn.content}" for turn in turns))
+  )
+
+
+def _conversation_rounds(turns: tuple[Turn, ...]) -> tuple[tuple[Turn, ...], ...]:
+  rounds: list[tuple[Turn, ...]] = []
+  current: list[Turn] = []
+  for turn in turns:
+    if turn.role == "user" and current:
+      rounds.append(tuple(current))
+      current = []
+    current.append(turn)
+  if current:
+    rounds.append(tuple(current))
+  return tuple(rounds)
 
 
 def _turn_chunks(turn: Turn, *, max_chars: int) -> tuple[str, ...]:
@@ -1200,7 +1238,10 @@ def _selection_summary(results: list[dict[str, Any]]) -> dict[str, Any]:
 def _selected_item_count(result: dict[str, Any]) -> int:
   selected = result.get(
     "selected_memory_ids",
-    result.get("selected_chunk_ids", result.get("selected_occurrence_ids", ())),
+    result.get(
+      "selected_round_ids",
+      result.get("selected_chunk_ids", result.get("selected_occurrence_ids", ())),
+    ),
   )
   return len(selected) + len(result.get("selected_episode_occurrence_ids", ()))
 
