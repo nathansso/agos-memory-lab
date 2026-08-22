@@ -249,6 +249,20 @@ Measured in this repository on 2026-08-21:
   five assistant cases, but preference remains 0/5 and multi-session falls from
   2/4 to 1/4. Exact values help, but ranking and cross-item packing are now the
   next gates; this result does not justify a reader run yet.
+- The exact-round character sweep is monotonic: 2,400 characters preserve
+  11/26 complete cases and 21/42 evidence units; 4,800 preserves 14/26 and
+  25/42; 9,600 preserves 18/26 and 31/42; 24,000 preserves 22/26 and 35/42.
+  At 24,000, the four incomplete cases are one four-source multi-session case
+  and three preference cases. Kernel lexical weights 1, 10, 25, and 100 do not
+  improve the 2,400-character control; weights 10 and above regress it to 10/26
+  and 18/42. Capacity helps, but duplicating the upstream lexical signal does
+  not solve packing or semantic mismatch.
+- A first uncached BGE-small/Qdrant hybrid attempt over the same 30 cases was
+  stopped without a receipt after roughly 56 wall minutes. It was actively
+  embedding 7,474 rounds and 14.9 million source characters, not blocked on a
+  hosted service. This is an operational result only, not a retrieval-quality
+  result: reusable embeddings or a smaller exact-value index are prerequisites
+  before the semantic lane can be swept fairly.
 - One approved DeepSeek request targeted
   `https://api.deepseek.com/beta/chat/completions`, requested
   `deepseek-v4-flash`, allowed 64 output tokens, and had a `$0.001` hard cap.
