@@ -109,6 +109,23 @@ The manifest is applied before `--offset` and `--limit`; its SHA-256 and exact
 strata are bound into receipts. It is a qualification sample, not the final
 full-corpus score.
 
+The paired support manifest binds the 26 answerable cases to exact evidence in
+the benchmark's answer-marked turns (and session dates where temporal reasoning
+requires them). Check whether a selected context preserved every required span
+without making a reader call:
+
+```bash
+uv run python probe.py check-support \
+  --contexts runs/segment-a-contexts.jsonl \
+  --supports manifests/longmemeval-s-balanced-30-support-v1.json \
+  --dataset s \
+  --out runs/segment-a-support.json
+```
+
+Requirements compose with AND; their listed alternatives compose with OR. The
+probe verifies source occurrence, offsets, hashes, and the dataset's
+`has_answer` marker before inspecting selected context.
+
 The raw BM25 order matches the official session/user implementation, including
 its descending-index tie rule. The kernel receives that order as explicit
 `SelectionRoute` values. Its default lexical weight is zero so it applies

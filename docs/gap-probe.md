@@ -233,6 +233,15 @@ Measured in this repository on 2026-08-21:
   semantically supported cases; 600- and 1,200-character chunks fell to 2/6
   literal. Chunk `recall_all@10` was 1.0, demonstrating that session-level
   recall is insufficient when the selected sub-session span omits the operand.
+- The checked-in balanced-30 support manifest binds 42 required evidence units
+  across all 26 answerable cases to exact answer-marked source turns and session
+  dates. The frozen 2,400-character memory contexts preserve all requirements
+  for only 7/26 cases and 9/42 units (support receipt run ID `4dc910c6c769…`).
+  Complete support by type is single-session-user 2/4, multi-session 2/4,
+  preference 0/5, temporal 0/4, knowledge-update 1/4, and assistant 2/5. This
+  moves source-preserving selection ahead of reader prompting in the experiment
+  order; it does not claim that every preserved span guarantees a correct
+  answer.
 - One approved DeepSeek request targeted
   `https://api.deepseek.com/beta/chat/completions`, requested
   `deepseek-v4-flash`, allowed 64 output tokens, and had a `$0.001` hard cap.

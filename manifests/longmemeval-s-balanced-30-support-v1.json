@@ -1,0 +1,833 @@
+{
+  "cases": [
+    {
+      "question_id": "dccbc061",
+      "requirements": [
+        {
+          "alternatives": [
+            {
+              "end": 277,
+              "location": {
+                "kind": "turn",
+                "turn_index": 0
+              },
+              "source_occurrence_id": "17:answer_8f276838",
+              "span_id": "dccbc061-literal-1",
+              "start": 260,
+              "text_sha256": "8b5fbb451fa4acaeef163dcec2ff6c265acd320b6f8985a757d2af7f4bcffc65"
+            }
+          ],
+          "requirement_id": "gold-answer-string"
+        }
+      ]
+    },
+    {
+      "question_id": "001be529",
+      "requirements": [
+        {
+          "alternatives": [
+            {
+              "end": 215,
+              "location": {
+                "kind": "turn",
+                "turn_index": 4
+              },
+              "source_occurrence_id": "42:answer_530960c1",
+              "span_id": "001be529-literal-1",
+              "start": 204,
+              "text_sha256": "0477133a69904965e1cecee9eadd655a79fc0c8b0e7abc6f72c1f0a5dc75558b"
+            }
+          ],
+          "requirement_id": "gold-answer-string"
+        }
+      ]
+    },
+    {
+      "question_id": "1faac195",
+      "requirements": [
+        {
+          "alternatives": [
+            {
+              "end": 50,
+              "location": {
+                "kind": "turn",
+                "turn_index": 2
+              },
+              "source_occurrence_id": "3:answer_d01949bf",
+              "span_id": "1faac195-literal-1",
+              "start": 44,
+              "text_sha256": "fcdeb8c07d4a0e1d3b453067c2e819ba1caaf77a2a8a4acd990746e1bf242ec6"
+            }
+          ],
+          "requirement_id": "gold-answer-string"
+        }
+      ]
+    },
+    {
+      "question_id": "faba32e5",
+      "requirements": [
+        {
+          "alternatives": [
+            {
+              "end": 225,
+              "location": {
+                "kind": "turn",
+                "turn_index": 2
+              },
+              "source_occurrence_id": "28:answer_39b12014",
+              "span_id": "faba32e5-literal-1",
+              "start": 217,
+              "text_sha256": "f0514e8df84107f48f494271bdb02c616740729edfcfbc10fda4d5bad173a777"
+            }
+          ],
+          "requirement_id": "gold-answer-string"
+        }
+      ]
+    },
+    {
+      "question_id": "gpt4_7fce9456",
+      "requirements": [
+        {
+          "alternatives": [
+            {
+              "end": 215,
+              "location": {
+                "kind": "turn",
+                "turn_index": 0
+              },
+              "source_occurrence_id": "39:answer_a679a86a_1",
+              "span_id": "gpt4_7fce9456-bungalow",
+              "start": 80,
+              "text_sha256": "81376dc38cbae495de0986193105cd1caef8f299eb91e007d2826ae79de733f4"
+            }
+          ],
+          "requirement_id": "bungalow"
+        },
+        {
+          "alternatives": [
+            {
+              "end": 328,
+              "location": {
+                "kind": "turn",
+                "turn_index": 0
+              },
+              "source_occurrence_id": "29:answer_a679a86a_2",
+              "span_id": "gpt4_7fce9456-cedar-creek",
+              "start": 211,
+              "text_sha256": "a731e14b7c869d9c0144fbdc4ad82a0b7942e50717b92ef62c8006e05356f1f2"
+            }
+          ],
+          "requirement_id": "cedar-creek"
+        },
+        {
+          "alternatives": [
+            {
+              "end": 273,
+              "location": {
+                "kind": "turn",
+                "turn_index": 6
+              },
+              "source_occurrence_id": "35:answer_a679a86a_3",
+              "span_id": "gpt4_7fce9456-highway-condo",
+              "start": 179,
+              "text_sha256": "79c939274185bdca7360e7003b383e7b3af5e671fc772d0d6a9f17f9f60d4ac8"
+            }
+          ],
+          "requirement_id": "highway-condo"
+        },
+        {
+          "alternatives": [
+            {
+              "end": 352,
+              "location": {
+                "kind": "turn",
+                "turn_index": 0
+              },
+              "source_occurrence_id": "28:answer_a679a86a_4",
+              "span_id": "gpt4_7fce9456-rejected-condo",
+              "start": 160,
+              "text_sha256": "754b9ac3155752ae883a199b3a7f61fc03b84190d9ecb45a27bf5b210be6116f"
+            }
+          ],
+          "requirement_id": "rejected-condo"
+        }
+      ]
+    },
+    {
+      "question_id": "a9f6b44c",
+      "requirements": [
+        {
+          "alternatives": [
+            {
+              "end": 223,
+              "location": {
+                "kind": "turn",
+                "turn_index": 0
+              },
+              "source_occurrence_id": "17:answer_cc021f81_3",
+              "span_id": "a9f6b44c-literal-1",
+              "start": 222,
+              "text_sha256": "d4735e3a265e16eee03f59718b9b5d03019c07d8b6c51f90da3a666eec13ab35"
+            }
+          ],
+          "requirement_id": "gold-answer-string"
+        }
+      ]
+    },
+    {
+      "question_id": "0edc2aef",
+      "requirements": [
+        {
+          "alternatives": [
+            {
+              "end": 112,
+              "location": {
+                "kind": "turn",
+                "turn_index": 2
+              },
+              "source_occurrence_id": "39:answer_d586e9cd",
+              "span_id": "0edc2aef-hotel-features",
+              "start": 0,
+              "text_sha256": "5897f7c2d74dae32dabb284ce60c50131ba811a1381d69101efc0f85fa30f871"
+            }
+          ],
+          "requirement_id": "hotel-features"
+        }
+      ]
+    },
+    {
+      "question_id": "54026fce",
+      "requirements": [
+        {
+          "alternatives": [
+            {
+              "end": 192,
+              "location": {
+                "kind": "turn",
+                "turn_index": 0
+              },
+              "source_occurrence_id": "26:answer_f7b22c66",
+              "span_id": "54026fce-remote-social-needs",
+              "start": 73,
+              "text_sha256": "7f193d0d6287136987bb502dcf0bc4471944e479de76b34c127dc6fce80daefe"
+            }
+          ],
+          "requirement_id": "remote-social-needs"
+        }
+      ]
+    },
+    {
+      "question_id": "95228167",
+      "requirements": [
+        {
+          "alternatives": [
+            {
+              "end": 73,
+              "location": {
+                "kind": "turn",
+                "turn_index": 0
+              },
+              "source_occurrence_id": "27:answer_5e613445",
+              "span_id": "95228167-guitar-upgrade",
+              "start": 0,
+              "text_sha256": "1676c5a08e00959eaff11a8bfd71d8ac23f299c74d2934c77dc141fe99721358"
+            }
+          ],
+          "requirement_id": "guitar-upgrade"
+        }
+      ]
+    },
+    {
+      "question_id": "a89d7624",
+      "requirements": [
+        {
+          "alternatives": [
+            {
+              "end": 162,
+              "location": {
+                "kind": "turn",
+                "turn_index": 4
+              },
+              "source_occurrence_id": "34:answer_8f15ac24",
+              "span_id": "a89d7624-denver-music",
+              "start": 0,
+              "text_sha256": "4a5570bd42066ade8f1c8325344e2b6253115e95037f7ca892280e8b59f324ea"
+            }
+          ],
+          "requirement_id": "denver-music"
+        }
+      ]
+    },
+    {
+      "question_id": "1c0ddc50",
+      "requirements": [
+        {
+          "alternatives": [
+            {
+              "end": 208,
+              "location": {
+                "kind": "turn",
+                "turn_index": 0
+              },
+              "source_occurrence_id": "34:answer_8da8c7e0",
+              "span_id": "1c0ddc50-audio-during-commute",
+              "start": 50,
+              "text_sha256": "56363723be3e00849ddf0cf73388dac574f40995d078dd173b3fbf4638145357"
+            }
+          ],
+          "requirement_id": "audio-during-commute"
+        },
+        {
+          "alternatives": [
+            {
+              "end": 183,
+              "location": {
+                "kind": "turn",
+                "turn_index": 4
+              },
+              "source_occurrence_id": "34:answer_8da8c7e0",
+              "span_id": "1c0ddc50-history-and-duration",
+              "start": 0,
+              "text_sha256": "661cb6f6567db4f31022a78d75445768fb72d3c3cb8de3e68132b5adcf622caf"
+            }
+          ],
+          "requirement_id": "history-and-duration"
+        }
+      ]
+    },
+    {
+      "question_id": "77eafa52",
+      "requirements": [
+        {
+          "alternatives": [
+            {
+              "end": 314,
+              "location": {
+                "kind": "turn",
+                "turn_index": 0
+              },
+              "source_occurrence_id": "1:answer_33c251f0_2",
+              "span_id": "77eafa52-corrected-price",
+              "start": 308,
+              "text_sha256": "838698883cff00e354894bed71b1d69ae49b930e016e5b4f0fd938f3890e0dce"
+            }
+          ],
+          "requirement_id": "corrected-price"
+        },
+        {
+          "alternatives": [
+            {
+              "end": 120,
+              "location": {
+                "kind": "turn",
+                "turn_index": 2
+              },
+              "source_occurrence_id": "34:answer_33c251f0_1",
+              "span_id": "77eafa52-initial-price",
+              "start": 114,
+              "text_sha256": "2d2f1fda764e775a913c7535d00376a90869b01f160345e6740ad13624765309"
+            }
+          ],
+          "requirement_id": "initial-price"
+        }
+      ]
+    },
+    {
+      "question_id": "1c549ce4",
+      "requirements": [
+        {
+          "alternatives": [
+            {
+              "end": 171,
+              "location": {
+                "kind": "turn",
+                "turn_index": 8
+              },
+              "source_occurrence_id": "21:answer_4cb841a8_1",
+              "span_id": "1c549ce4-car-cover-price",
+              "start": 167,
+              "text_sha256": "38f1defd84f62a3d821cf82e00ba4f8e81f9201dd9a1b3d4d86416f0419ca81f"
+            }
+          ],
+          "requirement_id": "car-cover-price"
+        },
+        {
+          "alternatives": [
+            {
+              "end": 179,
+              "location": {
+                "kind": "turn",
+                "turn_index": 10
+              },
+              "source_occurrence_id": "33:answer_4cb841a8_2",
+              "span_id": "1c549ce4-detailing-spray-price",
+              "start": 176,
+              "text_sha256": "1f67972ce8b9d3da71256e750035aa4ffd0a58c0796b2172492afd8b96426416"
+            }
+          ],
+          "requirement_id": "detailing-spray-price"
+        }
+      ]
+    },
+    {
+      "question_id": "gpt4_e414231e",
+      "requirements": [
+        {
+          "alternatives": [
+            {
+              "end": 266,
+              "location": {
+                "kind": "turn",
+                "turn_index": 0
+              },
+              "source_occurrence_id": "1:answer_e28c1f0d_1",
+              "span_id": "gpt4_e414231e-mountain-bike-event",
+              "start": 195,
+              "text_sha256": "ed10f8028dfa69c26d075252655fe6b98260f32a0566c915108cffbf5611be3e"
+            }
+          ],
+          "requirement_id": "mountain-bike-event"
+        },
+        {
+          "alternatives": [
+            {
+              "end": 22,
+              "location": {
+                "kind": "date"
+              },
+              "source_occurrence_id": "1:answer_e28c1f0d_1",
+              "span_id": "gpt4_e414231e-mountain-bike-date",
+              "start": 0,
+              "text_sha256": "482007fa7809e0c529fc857e421c504d71c28a49c2f420e7040543d74749a51e"
+            }
+          ],
+          "requirement_id": "mountain-bike-date"
+        },
+        {
+          "alternatives": [
+            {
+              "end": 245,
+              "location": {
+                "kind": "turn",
+                "turn_index": 0
+              },
+              "source_occurrence_id": "24:answer_e28c1f0d_2",
+              "span_id": "gpt4_e414231e-road-bike-event",
+              "start": 178,
+              "text_sha256": "12dc35bf4e51bc987c38e9400b054003bc818cdb3118ab44383b5f93064e3aa8"
+            }
+          ],
+          "requirement_id": "road-bike-event"
+        },
+        {
+          "alternatives": [
+            {
+              "end": 22,
+              "location": {
+                "kind": "date"
+              },
+              "source_occurrence_id": "24:answer_e28c1f0d_2",
+              "span_id": "gpt4_e414231e-road-bike-date",
+              "start": 0,
+              "text_sha256": "5b4ce239a75eacfc1ab8ea308ce9503c85ceaa565f2897a399248ac814e6bc2c"
+            }
+          ],
+          "requirement_id": "road-bike-date"
+        }
+      ]
+    },
+    {
+      "question_id": "gpt4_7bc6cf22",
+      "requirements": [
+        {
+          "alternatives": [
+            {
+              "end": 128,
+              "location": {
+                "kind": "turn",
+                "turn_index": 0
+              },
+              "source_occurrence_id": "5:answer_e22d6aef_1",
+              "span_id": "gpt4_7bc6cf22-new-yorker-event",
+              "start": 52,
+              "text_sha256": "6ef7f0e0c76cdd32b3b501544394a4681a5eff6c6015ff779b1a87916ebcc180"
+            }
+          ],
+          "requirement_id": "new-yorker-event"
+        },
+        {
+          "alternatives": [
+            {
+              "end": 22,
+              "location": {
+                "kind": "date"
+              },
+              "source_occurrence_id": "5:answer_e22d6aef_1",
+              "span_id": "gpt4_7bc6cf22-new-yorker-date",
+              "start": 0,
+              "text_sha256": "1324d6393cda4e3474345bb31806ff3c292da15b564c8e5abbcb7116e6cf074a"
+            }
+          ],
+          "requirement_id": "new-yorker-date"
+        }
+      ]
+    },
+    {
+      "question_id": "4dfccbf8",
+      "requirements": [
+        {
+          "alternatives": [
+            {
+              "end": 150,
+              "location": {
+                "kind": "turn",
+                "turn_index": 4
+              },
+              "source_occurrence_id": "38:answer_4bebc783_1",
+              "span_id": "4dfccbf8-ukulele-event",
+              "start": 85,
+              "text_sha256": "767f4d9af7bb927ef63d54263a7cc7d2182705efd06e596e586466124fbb155b"
+            }
+          ],
+          "requirement_id": "ukulele-event"
+        },
+        {
+          "alternatives": [
+            {
+              "end": 22,
+              "location": {
+                "kind": "date"
+              },
+              "source_occurrence_id": "38:answer_4bebc783_1",
+              "span_id": "4dfccbf8-ukulele-date",
+              "start": 0,
+              "text_sha256": "16b12cd5ec651b48190683669eb5d603a50813ab3e73fa86598f1a0b70ec2d60"
+            }
+          ],
+          "requirement_id": "ukulele-date"
+        }
+      ]
+    },
+    {
+      "question_id": "2a1811e2",
+      "requirements": [
+        {
+          "alternatives": [
+            {
+              "end": 125,
+              "location": {
+                "kind": "turn",
+                "turn_index": 0
+              },
+              "source_occurrence_id": "17:answer_1cc3cd0c_1",
+              "span_id": "2a1811e2-holi-date",
+              "start": 53,
+              "text_sha256": "90e29201fc0307ee011de04781f816aa7d27e120656e001796aab17d2c7cf55e"
+            }
+          ],
+          "requirement_id": "holi-date"
+        },
+        {
+          "alternatives": [
+            {
+              "end": 263,
+              "location": {
+                "kind": "turn",
+                "turn_index": 0
+              },
+              "source_occurrence_id": "25:answer_1cc3cd0c_2",
+              "span_id": "2a1811e2-mass-date",
+              "start": 196,
+              "text_sha256": "519649b0aa0a07b7e6c913ceafe68224ddf68ed8acd86afdc3adfa5f9a306048"
+            }
+          ],
+          "requirement_id": "mass-date"
+        }
+      ]
+    },
+    {
+      "question_id": "6aeb4375",
+      "requirements": [
+        {
+          "alternatives": [
+            {
+              "end": 133,
+              "location": {
+                "kind": "turn",
+                "turn_index": 2
+              },
+              "source_occurrence_id": "46:answer_3f9693b7_2",
+              "span_id": "6aeb4375-literal-1",
+              "start": 129,
+              "text_sha256": "04efaf080f5a3e74e1c29d1ca6a48569382cbbcd324e8d59d2b83ef21c039f00"
+            }
+          ],
+          "requirement_id": "gold-answer-string"
+        }
+      ]
+    },
+    {
+      "question_id": "9ea5eabc",
+      "requirements": [
+        {
+          "alternatives": [
+            {
+              "end": 119,
+              "location": {
+                "kind": "turn",
+                "turn_index": 8
+              },
+              "source_occurrence_id": "45:answer_02e66dec_2",
+              "span_id": "9ea5eabc-literal-1",
+              "start": 114,
+              "text_sha256": "5dd272b4f316b776a7b8e3d0894b37e1e42be3d5d3b204b8a5836cc50597a6b1"
+            }
+          ],
+          "requirement_id": "gold-answer-string"
+        }
+      ]
+    },
+    {
+      "question_id": "a1eacc2a",
+      "requirements": [
+        {
+          "alternatives": [
+            {
+              "end": 329,
+              "location": {
+                "kind": "turn",
+                "turn_index": 0
+              },
+              "source_occurrence_id": "30:answer_0eb23770_2",
+              "span_id": "a1eacc2a-current-story-count",
+              "start": 268,
+              "text_sha256": "98d0af69708a95948ea5bee83ee4411fbb71779b20ff6051f4bf554e83b6407f"
+            }
+          ],
+          "requirement_id": "current-story-count"
+        }
+      ]
+    },
+    {
+      "question_id": "6071bd76",
+      "requirements": [
+        {
+          "alternatives": [
+            {
+              "end": 285,
+              "location": {
+                "kind": "turn",
+                "turn_index": 0
+              },
+              "source_occurrence_id": "1:answer_4dac77cb_1",
+              "span_id": "6071bd76-old-ratio",
+              "start": 235,
+              "text_sha256": "a0d2027a8a07905514aa1ca2ef9bd329b96acc7914db4d56c7686b316c42167d"
+            }
+          ],
+          "requirement_id": "old-ratio"
+        },
+        {
+          "alternatives": [
+            {
+              "end": 354,
+              "location": {
+                "kind": "turn",
+                "turn_index": 0
+              },
+              "source_occurrence_id": "19:answer_4dac77cb_2",
+              "span_id": "6071bd76-new-ratio",
+              "start": 304,
+              "text_sha256": "55c8c4fc5d4c554ec20fbabc693e039a739100b628897f6805d4e6759b7814da"
+            }
+          ],
+          "requirement_id": "new-ratio"
+        }
+      ]
+    },
+    {
+      "question_id": "6ae235be",
+      "requirements": [
+        {
+          "alternatives": [
+            {
+              "end": 455,
+              "location": {
+                "kind": "turn",
+                "turn_index": 1
+              },
+              "source_occurrence_id": "34:answer_sharegpt_IUWQYGQ_0",
+              "span_id": "6ae235be-atmospheric-distillation",
+              "start": 286,
+              "text_sha256": "fe362a4a33d0f88791415d1709f40f3a7ce66361f4a917f2cec757c9d2441094"
+            }
+          ],
+          "requirement_id": "atmospheric-distillation"
+        },
+        {
+          "alternatives": [
+            {
+              "end": 616,
+              "location": {
+                "kind": "turn",
+                "turn_index": 1
+              },
+              "source_occurrence_id": "34:answer_sharegpt_IUWQYGQ_0",
+              "span_id": "6ae235be-fluid-catalytic-cracking",
+              "start": 458,
+              "text_sha256": "5835578edcf9f06c12ce065c4164a72ecf50b6283d47468c5b98c5d731010f64"
+            }
+          ],
+          "requirement_id": "fluid-catalytic-cracking"
+        },
+        {
+          "alternatives": [
+            {
+              "end": 733,
+              "location": {
+                "kind": "turn",
+                "turn_index": 1
+              },
+              "source_occurrence_id": "34:answer_sharegpt_IUWQYGQ_0",
+              "span_id": "6ae235be-alkylation",
+              "start": 458,
+              "text_sha256": "f16eb22afcf992f06f88457adf17e7c76dcdd1b17b82c1846e67a9fca1210600"
+            }
+          ],
+          "requirement_id": "alkylation"
+        },
+        {
+          "alternatives": [
+            {
+              "end": 847,
+              "location": {
+                "kind": "turn",
+                "turn_index": 1
+              },
+              "source_occurrence_id": "34:answer_sharegpt_IUWQYGQ_0",
+              "span_id": "6ae235be-hydrotreating",
+              "start": 619,
+              "text_sha256": "585e25d7d63a181733c92f33204aa221f1be917930a565891329a5e64505c477"
+            }
+          ],
+          "requirement_id": "hydrotreating"
+        }
+      ]
+    },
+    {
+      "question_id": "7e00a6cb",
+      "requirements": [
+        {
+          "alternatives": [
+            {
+              "end": 689,
+              "location": {
+                "kind": "turn",
+                "turn_index": 1
+              },
+              "source_occurrence_id": "35:answer_ultrachat_370515",
+              "span_id": "7e00a6cb-literal-1",
+              "start": 662,
+              "text_sha256": "41a2b7a54fa9394c116d5e249a22417a9e6d6b548b2eb2ea6cc0f466d526490f"
+            }
+          ],
+          "requirement_id": "gold-answer-string"
+        }
+      ]
+    },
+    {
+      "question_id": "71a3fd6b",
+      "requirements": [
+        {
+          "alternatives": [
+            {
+              "end": 182,
+              "location": {
+                "kind": "turn",
+                "turn_index": 3
+              },
+              "source_occurrence_id": "36:answer_ultrachat_417348",
+              "span_id": "71a3fd6b-literal-1",
+              "start": 157,
+              "text_sha256": "e048b4544e5ee676b49a2eb24d1fd703694190ea4f87b5dbd53914f774102a48"
+            }
+          ],
+          "requirement_id": "gold-answer-string"
+        }
+      ]
+    },
+    {
+      "question_id": "70b3e69b",
+      "requirements": [
+        {
+          "alternatives": [
+            {
+              "end": 476,
+              "location": {
+                "kind": "turn",
+                "turn_index": 5
+              },
+              "source_occurrence_id": "4:answer_ultrachat_334948",
+              "span_id": "70b3e69b-literal-1",
+              "start": 463,
+              "text_sha256": "bb5b127f9ee6b38605e7e047620f2ae8dd85138ae5b75dc2a58b658776fdec68"
+            }
+          ],
+          "requirement_id": "gold-answer-string"
+        }
+      ]
+    },
+    {
+      "question_id": "3e321797",
+      "requirements": [
+        {
+          "alternatives": [
+            {
+              "end": 319,
+              "location": {
+                "kind": "turn",
+                "turn_index": 1
+              },
+              "source_occurrence_id": "39:answer_ultrachat_94624",
+              "span_id": "3e321797-literal-1",
+              "start": 309,
+              "text_sha256": "b075b6e113fcf02aecc4e137449091a91a03426c303dbac028511136abe83797"
+            },
+            {
+              "end": 796,
+              "location": {
+                "kind": "turn",
+                "turn_index": 1
+              },
+              "source_occurrence_id": "39:answer_ultrachat_94624",
+              "span_id": "3e321797-literal-2",
+              "start": 786,
+              "text_sha256": "b075b6e113fcf02aecc4e137449091a91a03426c303dbac028511136abe83797"
+            },
+            {
+              "end": 1238,
+              "location": {
+                "kind": "turn",
+                "turn_index": 1
+              },
+              "source_occurrence_id": "39:answer_ultrachat_94624",
+              "span_id": "3e321797-literal-3",
+              "start": 1228,
+              "text_sha256": "b075b6e113fcf02aecc4e137449091a91a03426c303dbac028511136abe83797"
+            }
+          ],
+          "requirement_id": "gold-answer-string"
+        }
+      ]
+    }
+  ],
+  "dataset": {
+    "file": "longmemeval_s_cleaned.json",
+    "repository": "xiaowu0162/longmemeval-cleaned",
+    "revision": "98d7416c24c778c2fee6e6f3006e7a073259d48f",
+    "sha256": "d6f21ea9d60a0d56f34a05b609c79c88a451d2ae03597821ea3d5a9678c3a442",
+    "size": 277383467
+  },
+  "revision": "balanced-30-human-evidence-v1",
+  "schema": "agos-memory-lab-support-spans-v1"
+}
