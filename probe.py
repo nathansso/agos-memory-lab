@@ -24,6 +24,7 @@ _FAILURES = (
   "over-abstention",
   "judge-disagreement",
 )
+_SUPPORT_SCHEMA = "agos-memory-lab-support-spans-v1"
 
 
 class ProbeError(Exception):
@@ -36,6 +37,8 @@ def main() -> None:
   try:
     if args.command == "check-operand":
       value = _check_operand(args)
+    elif args.command == "check-support":
+      value = _check_support(args)
     elif args.command == "answerability":
       value = _answerability(args)
     elif args.command == "code-failures":
@@ -57,6 +60,12 @@ def _parser() -> argparse.ArgumentParser:
   operand.add_argument("--contexts", type=Path, required=True)
   operand.add_argument("--out", type=Path, required=True)
   _reference_arguments(operand)
+
+  support = commands.add_parser("check-support", help="Check source-anchored evidence spans in selected contexts.")
+  support.add_argument("--contexts", type=Path, required=True)
+  support.add_argument("--supports", type=Path, required=True)
+  support.add_argument("--out", type=Path, required=True)
+  _reference_arguments(support)
 
   answerability = commands.add_parser("answerability", help="Measure retrieval-score answerability signals.")
   answerability.add_argument("--receipt", type=Path, required=True)
@@ -121,6 +130,85 @@ def _check_operand(args: argparse.Namespace) -> dict[str, Any]:
       "abstention": sum(case["abstention"] for case in cases),
       "reader_testable": sum(case["reader_testability"] == "reader-testable" for case in cases),
       "not_reader_testable": sum(case["reader_testability"] == "not-reader-testable" for case in cases),
+    },
+    cases=cases,
+  )
+
+
+def _check_support(args: argparse.Namespace) -> dict[str, Any]:
+  contexts, contexts_sha256 = qa._contexts(args.contexts)
+  references, reference_source = qa._references(args)
+  corpus = _corpus(args)
+  supports, support_source = _supports(args.supports, corpus=corpus, dataset=reference_source)
+  selected_sources = _context_sources(args.contexts)
+  references_by_id = {reference.question_id: reference for reference in references}
+  corpus_by_id = {case.question_id: case for case in corpus}
+  context_ids = {context.question_id for context in contexts}
+  if not context_ids <= references_by_id.keys() or not context_ids <= corpus_by_id.keys():
+    raise ProbeError("support_context_reference_mismatch")
+
+  cases = []
+  for context in contexts:
+    reference = references_by_id[context.question_id]
+    if reference.abstention:
+      cases.append(
+        {
+          "question_id": context.question_id,
+          "question_type": reference.question_type,
+          "abstention": True,
+          "context_sha256": context.context_sha256,
+          "requirements": [],
+          "matched_requirements": 0,
+          "support_complete": None,
+        }
+      )
+      continue
+    requirements = supports.get(context.question_id)
+    if requirements is None:
+      raise ProbeError("support_annotation_missing")
+    outcomes = []
+    for requirement in requirements:
+      matched = tuple(
+        span["span_id"]
+        for span in requirement["alternatives"]
+        if span["source_occurrence_id"] in selected_sources[context.question_id]
+        and span["text"] in context.context
+      )
+      outcomes.append(
+        {
+          "requirement_id": requirement["requirement_id"],
+          "matched": bool(matched),
+          "matched_span_ids": matched,
+        }
+      )
+    matched = sum(outcome["matched"] for outcome in outcomes)
+    cases.append(
+      {
+        "question_id": context.question_id,
+        "question_type": reference.question_type,
+        "abstention": False,
+        "context_sha256": context.context_sha256,
+        "requirements": outcomes,
+        "matched_requirements": matched,
+        "support_complete": matched == len(outcomes),
+      }
+    )
+  answerable = [case for case in cases if not case["abstention"]]
+  return _receipt(
+    "agos-memory-lab-support-probe-v1",
+    sources={
+      "contexts": {"file": args.contexts.name, "sha256": contexts_sha256},
+      "references": reference_source,
+      "supports": support_source,
+    },
+    summary={
+      "cases": len(cases),
+      "answerable": len(answerable),
+      "abstention": len(cases) - len(answerable),
+      "requirements": sum(len(case["requirements"]) for case in answerable),
+      "matched_requirements": sum(case["matched_requirements"] for case in answerable),
+      "support_complete": sum(case["support_complete"] is True for case in answerable),
+      "support_incomplete": sum(case["support_complete"] is False for case in answerable),
     },
     cases=cases,
   )
@@ -353,6 +441,169 @@ def _artifact_records(
   for record in artifact.records:
     grouped.setdefault(record.case_id, {})[record.record_id] = record.text
   return grouped, artifact
+
+
+def _supports(
+  path: Path,
+  *,
+  corpus: tuple[longmem.Case, ...],
+  dataset: dict[str, Any],
+) -> tuple[dict[str, tuple[dict[str, Any], ...]], dict[str, Any]]:
+  try:
+    raw = path.read_bytes()
+    value = json.loads(raw)
+  except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+    raise ProbeError("support_file_invalid") from exc
+  if not isinstance(value, dict) or set(value) != {"schema", "revision", "dataset", "cases"}:
+    raise ProbeError("support_file_invalid")
+  if value["schema"] != _SUPPORT_SCHEMA or value["dataset"] != dataset:
+    raise ProbeError("support_source_mismatch")
+  revision = value["revision"]
+  if not isinstance(revision, str) or not revision.strip() or revision != revision.strip():
+    raise ProbeError("support_file_invalid")
+  values = value["cases"]
+  if not isinstance(values, list):
+    raise ProbeError("support_file_invalid")
+  corpus_by_id = {case.question_id: case for case in corpus}
+  supports: dict[str, tuple[dict[str, Any], ...]] = {}
+  for item in values:
+    if not isinstance(item, dict) or set(item) != {"question_id", "requirements"}:
+      raise ProbeError("support_file_invalid")
+    question_id = item["question_id"]
+    if not isinstance(question_id, str) or question_id in supports or question_id not in corpus_by_id:
+      raise ProbeError("support_identity_invalid")
+    requirements = item["requirements"]
+    if not isinstance(requirements, list) or not requirements:
+      raise ProbeError("support_requirement_invalid")
+    supports[question_id] = _support_requirements(requirements, case=corpus_by_id[question_id])
+  return supports, {
+    "file": path.name,
+    "sha256": hashlib.sha256(raw).hexdigest(),
+    "revision": revision,
+    "schema": _SUPPORT_SCHEMA,
+  }
+
+
+def _support_requirements(
+  values: list[Any],
+  *,
+  case: longmem.Case,
+) -> tuple[dict[str, Any], ...]:
+  requirements = []
+  requirement_ids: set[str] = set()
+  span_ids: set[str] = set()
+  sessions = {session.source_id: session for session in case.sessions}
+  for value in values:
+    if not isinstance(value, dict) or set(value) != {"requirement_id", "alternatives"}:
+      raise ProbeError("support_requirement_invalid")
+    requirement_id = value["requirement_id"]
+    alternatives = value["alternatives"]
+    if (
+      not isinstance(requirement_id, str)
+      or not requirement_id.strip()
+      or requirement_id != requirement_id.strip()
+      or requirement_id in requirement_ids
+      or not isinstance(alternatives, list)
+      or not alternatives
+    ):
+      raise ProbeError("support_requirement_invalid")
+    requirement_ids.add(requirement_id)
+    spans = tuple(
+      _support_span(alternative, sessions=sessions, span_ids=span_ids)
+      for alternative in alternatives
+    )
+    requirements.append({"requirement_id": requirement_id, "alternatives": spans})
+  return tuple(requirements)
+
+
+def _support_span(
+  value: Any,
+  *,
+  sessions: dict[str, longmem.Session],
+  span_ids: set[str],
+) -> dict[str, str]:
+  keys = {"span_id", "source_occurrence_id", "location", "start", "end", "text_sha256"}
+  if not isinstance(value, dict) or set(value) != keys:
+    raise ProbeError("support_span_invalid")
+  span_id = value["span_id"]
+  source_id = value["source_occurrence_id"]
+  if (
+    not isinstance(span_id, str)
+    or not span_id.strip()
+    or span_id != span_id.strip()
+    or span_id in span_ids
+    or not isinstance(source_id, str)
+    or source_id not in sessions
+  ):
+    raise ProbeError("support_span_invalid")
+  span_ids.add(span_id)
+  source = _support_source(value["location"], session=sessions[source_id])
+  start = value["start"]
+  end = value["end"]
+  if (
+    not isinstance(start, int)
+    or isinstance(start, bool)
+    or not isinstance(end, int)
+    or isinstance(end, bool)
+    or start < 0
+    or end <= start
+    or end > len(source)
+  ):
+    raise ProbeError("support_span_invalid")
+  text = source[start:end]
+  if not text.strip() or text != text.strip() or value["text_sha256"] != _text_digest(text):
+    raise ProbeError("support_span_digest_mismatch")
+  return {"span_id": span_id, "source_occurrence_id": source_id, "text": text}
+
+
+def _support_source(value: Any, *, session: longmem.Session) -> str:
+  if not isinstance(value, dict) or value.get("kind") not in {"date", "turn"}:
+    raise ProbeError("support_location_invalid")
+  if value["kind"] == "date":
+    if set(value) != {"kind"}:
+      raise ProbeError("support_location_invalid")
+    return session.date
+  if set(value) != {"kind", "turn_index"}:
+    raise ProbeError("support_location_invalid")
+  index = value["turn_index"]
+  if not isinstance(index, int) or isinstance(index, bool) or index < 0 or index >= len(session.turns):
+    raise ProbeError("support_location_invalid")
+  if not session.turns[index].has_answer:
+    raise ProbeError("support_turn_not_annotated")
+  return session.turns[index].content
+
+
+def _context_sources(path: Path) -> dict[str, set[str]]:
+  try:
+    values = qa._jsonl(path, error="support_context_invalid")
+  except qa.QAError as exc:
+    raise ProbeError(str(exc)) from exc
+  result: dict[str, set[str]] = {}
+  fields = (
+    "selected_occurrence_ids",
+    "selected_source_occurrence_ids",
+    "selected_episode_occurrence_ids",
+  )
+  for value in values:
+    if not isinstance(value, dict) or not isinstance(value.get("question_id"), str):
+      raise ProbeError("support_context_invalid")
+    question_id = value["question_id"]
+    if question_id in result:
+      raise ProbeError("support_context_identity_duplicated")
+    selected: set[str] = set()
+    for field in fields:
+      items = value.get(field, [])
+      if not isinstance(items, list) or any(not isinstance(item, str) for item in items):
+        raise ProbeError("support_context_sources_invalid")
+      selected.update(items)
+    chunks = value.get("selected_chunk_ids", [])
+    if not isinstance(chunks, list) or any(not isinstance(item, str) for item in chunks):
+      raise ProbeError("support_context_sources_invalid")
+    selected.update(item.split("#turn=", 1)[0] for item in chunks)
+    if not selected:
+      raise ProbeError("support_context_sources_missing")
+    result[question_id] = selected
+  return result
 
 
 def _corpus(args: argparse.Namespace) -> tuple[longmem.Case, ...]:

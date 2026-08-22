@@ -309,9 +309,9 @@ official label.
 
 ## Gap probes and endpoint profiles
 
-`probe.py` derives reader-testability, failure codes, and retrieval-score
-answerability signals from existing artifacts. It reads no credential and makes
-no model request:
+`probe.py` derives literal-answer diagnostics, source-anchored evidence coverage,
+failure codes, and retrieval-score answerability signals from existing
+artifacts. It reads no credential and makes no model request:
 
 ```bash
 uv run python probe.py check-operand \
@@ -319,11 +319,27 @@ uv run python probe.py check-operand \
   --dataset s \
   --out runs/longmem-s-operands.json
 
+uv run python probe.py check-support \
+  --contexts runs/longmem-s-sessions-lexical-contexts.jsonl \
+  --supports manifests/longmemeval-s-support-spans-v1.json \
+  --dataset s \
+  --out runs/longmem-s-support.json
+
 uv run python probe.py answerability \
   --receipt runs/longmem-s-sessions-lexical.json \
   --dataset s \
   --out runs/longmem-s-answerability.json
 ```
+
+`check-operand` is a deliberately weak full-gold-string trace: flexible,
+derived, and rubric answers can fail despite sufficient evidence, while short
+answers can match unrelated text. `check-support` is the evidence gate. Its
+manifest binds every required span to the pinned dataset by source occurrence,
+answer-marked turn or session date, character offsets, and SHA-256. A span only
+survives when its exact source bytes appear in context and that source
+occurrence was selected. Requirements compose with AND; each requirement may
+list alternative source spans that compose with OR. Abstention cases are not
+applicable.
 
 The zero-call verbatim control retrieves bounded, role-prefixed source chunks
 while retaining the original session identity for recall:

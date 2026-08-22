@@ -51,6 +51,93 @@ def test_check_operand_partitions_answerable_contexts(tmp_path: Path) -> None:
   ]
 
 
+def test_check_support_requires_anchored_source_spans(tmp_path: Path) -> None:
+  contexts = tmp_path / "contexts.jsonl"
+  supports = tmp_path / "supports.json"
+  _jsonl(
+    contexts,
+    [
+      _context(
+        "degree",
+        "The degree was Business Administration.",
+        selected_occurrence_ids=["2:answer-1"],
+      ),
+      _context(
+        "update",
+        "An unrelated session mentioned green.",
+        selected_occurrence_ids=["2:noise-2"],
+      ),
+      _context(
+        "missing_abs",
+        "Dinner was good.",
+        selected_occurrence_ids=["0:noise-3"],
+      ),
+    ],
+  )
+  supports.write_text(
+    json.dumps(
+      {
+        "schema": "agos-memory-lab-support-spans-v1",
+        "revision": "fixture-support-v1",
+        "dataset": _dataset(),
+        "cases": [
+          _support_case("degree", "2:answer-1", 0, "Business Administration"),
+          _support_case("update", "1:new-color", 0, "green"),
+        ],
+      }
+    )
+  )
+  args = _args(
+    "check-support",
+    "--contexts",
+    str(contexts),
+    "--supports",
+    str(supports),
+    "--references",
+    str(FIXTURE),
+    "--sha256",
+    FIXTURE_SHA256,
+    "--revision",
+    "fixture-v1",
+    "--out",
+    str(tmp_path / "support.json"),
+  )
+
+  receipt = probe._check_support(args)
+
+  assert receipt["summary"] == {
+    "cases": 3,
+    "answerable": 2,
+    "abstention": 1,
+    "requirements": 2,
+    "matched_requirements": 1,
+    "support_complete": 1,
+    "support_incomplete": 1,
+  }
+  assert [case["support_complete"] for case in receipt["cases"]] == [True, False, None]
+
+
+def test_check_support_rejects_spans_outside_answer_marked_turns(tmp_path: Path) -> None:
+  supports = tmp_path / "supports.json"
+  supports.write_text(
+    json.dumps(
+      {
+        "schema": "agos-memory-lab-support-spans-v1",
+        "revision": "fixture-support-v1",
+        "dataset": _dataset(),
+        "cases": [_support_case("degree", "2:answer-1", 1, "Congratulations")],
+      }
+    )
+  )
+
+  try:
+    probe._supports(supports, corpus=probe.longmem._load(FIXTURE), dataset=_dataset())
+  except probe.ProbeError as exc:
+    assert str(exc) == "support_turn_not_annotated"
+  else:
+    raise AssertionError("unmarked support span accepted")
+
+
 def test_answerability_reports_literal_bm25_score_signals(tmp_path: Path) -> None:
   retrieval = tmp_path / "retrieval.json"
   retrieval.write_text(
@@ -167,7 +254,7 @@ def _args(*values: str):
   return probe._parser().parse_args(values)
 
 
-def _context(question_id: str, context: str) -> dict[str, str]:
+def _context(question_id: str, context: str, **extra: object) -> dict[str, object]:
   return {
     "run_id": RUN_ID,
     "question_id": question_id,
@@ -175,6 +262,32 @@ def _context(question_id: str, context: str) -> dict[str, str]:
     "question_date": "2024/01/03 (Wed) 12:00",
     "context": context,
     "context_sha256": hashlib.sha256(context.encode()).hexdigest(),
+    **extra,
+  }
+
+
+def _support_case(question_id: str, source_id: str, turn_index: int, text: str) -> dict[str, object]:
+  case = next(value for value in json.loads(FIXTURE.read_text()) if value["question_id"] == question_id)
+  session_index = int(source_id.split(":", 1)[0])
+  content = case["haystack_sessions"][session_index][turn_index]["content"]
+  start = content.index(text)
+  return {
+    "question_id": question_id,
+    "requirements": [
+      {
+        "requirement_id": "evidence-1",
+        "alternatives": [
+          {
+            "span_id": f"{question_id}-span-1",
+            "source_occurrence_id": source_id,
+            "location": {"kind": "turn", "turn_index": turn_index},
+            "start": start,
+            "end": start + len(text),
+            "text_sha256": hashlib.sha256(text.encode()).hexdigest(),
+          }
+        ],
+      }
+    ],
   }
 
 

@@ -75,6 +75,7 @@ _Source = Literal["sessions", "chunks", "memories"]
 class Turn:
   role: str
   content: str
+  has_answer: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -1435,8 +1436,11 @@ def _session_text(value: Any) -> tuple[str, str, tuple[Turn, ...]]:
     content = turn.get("content")
     if not isinstance(content, str):
       raise LongMemError("dataset_turn_content_invalid")
+    has_answer = turn.get("has_answer", False)
+    if not isinstance(has_answer, bool):
+      raise LongMemError("dataset_turn_answer_marker_invalid")
     dialogue.append(f"{turn['role']}: {content}")
-    turns.append(Turn(role=turn["role"], content=content))
+    turns.append(Turn(role=turn["role"], content=content, has_answer=has_answer))
     if turn["role"] == "user":
       user.append(content)
   return " ".join(user), "\n".join(dialogue), tuple(turns)

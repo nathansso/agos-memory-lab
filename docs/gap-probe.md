@@ -78,10 +78,19 @@ identity projection, preserving run IDs for unchanged completed requests.
 `probe.py check-operand` joins a contexts JSONL to verified references. For each
 answerable case it records whether the complete case-folded gold answer is a
 literal substring of selected context. Abstention cases are `not-applicable`.
-This is intentionally a high-precision, low-recall check: paraphrases and
-multi-part rubrics can be semantically present while failing the literal test.
-Reader experiments may claim literal reader-testability only for the positive
-partition.
+This is a weak trace, not an evidence metric: paraphrases, derivations, and
+multi-part rubrics can be supported while failing, and short answers can match
+unrelated text. It remains for continuity with completed receipts.
+
+### G0.2b — source-anchored support coverage
+
+`probe.py check-support` replaces the gold string with required evidence spans.
+Each span is bound to an exact source occurrence, an answer-marked turn or
+session date, character offsets, and a SHA-256. It counts only when the exact
+source bytes survive in the selected context and that source occurrence was
+selected. All requirements must match; a requirement may name alternative
+spans. This separates source-support survival from answer construction without
+a reader or model call.
 
 ### G0.3 — mechanical failure coding
 

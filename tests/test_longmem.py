@@ -19,6 +19,20 @@ EXTRACTOR = ROOT / "tests" / "extractor.jsonl"
 FIXTURE_SHA256 = hashlib.sha256(FIXTURE.read_bytes()).hexdigest()
 
 
+def test_load_preserves_strict_answer_turn_markers(tmp_path: Path) -> None:
+  cases = longmem._load(FIXTURE)
+
+  assert cases[0].sessions[-1].turns[0].has_answer is True
+  assert cases[0].sessions[-1].turns[1].has_answer is False
+
+  values = json.loads(FIXTURE.read_text())
+  values[0]["haystack_sessions"][-1][0]["has_answer"] = "yes"
+  invalid = tmp_path / "invalid.json"
+  invalid.write_text(json.dumps(values))
+  with pytest.raises(longmem.LongMemError, match="dataset_turn_answer_marker_invalid"):
+    longmem._load(invalid)
+
+
 def test_lexical_run_emits_a_verified_governed_receipt(tmp_path: Path) -> None:
   out = tmp_path / "receipt.json"
   contexts = tmp_path / "contexts.jsonl"
