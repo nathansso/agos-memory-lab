@@ -1376,6 +1376,11 @@ def _govern_memory(
   by_id = {value.record.record_id: value for value in values}
   if any(hit.source_id not in by_id for hit in hits):
     raise LongMemError("retrieval_result_scope_mismatch")
+  source_backed = artifact.schema == "agos-memory-lab-memory-v2"
+  selection_hits, evidence_values = (
+    _evidence_groups(by_id, hits) if source_backed else (hits, ())
+  )
+  ranks = {hit.source_id: rank for rank, hit in enumerate(hits, start=1)}
   available = _available_sessions(case, availability=artifact.availability)
   sessions = {session.source_id: session for session in available}
   now = max((session.at for session in available), default=case.asked_at)
@@ -1384,7 +1389,6 @@ def _govern_memory(
     raise LongMemError("episode_retrieval_result_scope_mismatch")
   retained = {}
   reopened = {}
-  items = []
   policy = RetentionPolicy()
   for rank, hit in enumerate(hits, start=1):
     value = by_id[hit.source_id]
@@ -1398,16 +1402,14 @@ def _govern_memory(
     )
     retained[hit.source_id] = decision
     reopened[hit.source_id] = _reopen(case, value, source=source)
-    if reopened[hit.source_id]["decision"] != "current":
-      continue
-    items.append(
+  items = [
       SelectionItem(
         source="memory",
         source_id=value.record.record_id,
         partition=_ranking_partition("case", rank=rank, total=len(hits)),
         kind=value.record.kind,
         text=value.record.text,
-        content=value.record.text,
+        content=_memory_content(value) if source_backed else value.record.text,
         confidence=value.record.confidence,
         updated_at=value.session.at,
         revision=artifact.artifact_id,
@@ -1415,7 +1417,12 @@ def _govern_memory(
         omission="retention" if isinstance(decision, Omit) else None,
         paths=_kernel_paths(hit.paths),
       )
-    )
+    for hit in selection_hits
+    for rank in (ranks[hit.source_id],)
+    for value in (by_id[hit.source_id],)
+    for decision in (retained[hit.source_id],)
+    if reopened[hit.source_id]["decision"] == "current"
+  ]
   items.extend(
     _session_item(sessions[hit.source_id], paths=_kernel_paths(hit.paths))
     for hit in episode_hits
@@ -1428,8 +1435,9 @@ def _govern_memory(
       rank=_kernel_rank(rank),
       signal=_kernel_signal(retriever, rank=rank, total=len(hits)),
     )
-    for rank, hit in enumerate(hits, start=1)
+    for hit in selection_hits
     if reopened[hit.source_id]["decision"] == "current"
+    for rank in (ranks[hit.source_id],)
   ) + tuple(
     SelectionRoute(
       source="session",
@@ -1462,11 +1470,21 @@ def _govern_memory(
     now=now,
     include_paths=True,
   )
-  outcomes = tuple(_outcome(outcome, exact=mixed) for outcome in selection.outcomes)
+  content, partial_evidence = _omit_partial_evidence(
+    selection.content,
+    selection.selected,
+    content_by_id={item.source_id: item.content for item in items if item.source == "memory"},
+    enabled=source_backed,
+  )
+  outcomes = tuple(
+    _outcome(outcome, exact=mixed or source_backed, omitted=partial_evidence)
+    for outcome in selection.outcomes
+  )
   selected_memory = tuple(
     outcome.candidate.source_id
     for outcome in sorted(selection.selected, key=lambda item: item.rank)
     if outcome.candidate.source == "memory"
+    and outcome.candidate.source_id not in partial_evidence
   )
   selected_episodes = tuple(
     outcome.candidate.source_id
@@ -1475,32 +1493,142 @@ def _govern_memory(
   )
   if any(reopened[record_id]["decision"] != "current" for record_id in selected_memory):
     raise LongMemError("memory_selected_support_invalid")
+  receipt = {
+    "content_chars": len(content),
+    "content_sha256": hashlib.sha256(content.encode()).hexdigest(),
+    "source_count": selection.source_count,
+    "included_count": selection.included_count - len(partial_evidence),
+    "truncated": selection.truncated,
+    "retention": tuple(
+      {
+        "record_id": hit.source_id,
+        "decision": "omit" if isinstance(retained[hit.source_id], Omit) else "retain",
+        **(
+          {"reason": retained[hit.source_id].reason}
+          if isinstance(retained[hit.source_id], Omit)
+          else {}
+        ),
+      }
+      for hit in hits
+    ),
+    "support": tuple(reopened[hit.source_id] for hit in hits),
+    "outcomes": outcomes,
+  }
+  if source_backed:
+    selected_evidence = {
+      by_id[record_id].record.evidence_id for record_id in selected_memory
+    }
+    receipt = {
+      **receipt,
+      "ranked_record_count": len(hits),
+      "distinct_evidence_value_count": len(evidence_values),
+      "duplicate_records_collapsed": len(hits) - len(evidence_values),
+      "evidence_values": tuple(
+        {**value, "selected": value["evidence_id"] in selected_evidence}
+        for value in evidence_values
+      ),
+      "selected_evidence_ids": tuple(
+        by_id[record_id].record.evidence_id for record_id in selected_memory
+      ),
+      "distinct_source_sessions_selected": len(
+        {by_id[record_id].session.source_id for record_id in selected_memory}
+      ),
+    }
   return {
     "selected_memory_ids": selected_memory,
     "selected_episode_occurrence_ids": selected_episodes,
-    "content": selection.content,
-    "receipt": {
-      "content_chars": len(selection.content),
-      "content_sha256": hashlib.sha256(selection.content.encode()).hexdigest(),
-      "source_count": selection.source_count,
-      "included_count": selection.included_count,
-      "truncated": selection.truncated,
-      "retention": tuple(
-        {
-          "record_id": hit.source_id,
-          "decision": "omit" if isinstance(retained[hit.source_id], Omit) else "retain",
-          **(
-            {"reason": retained[hit.source_id].reason}
-            if isinstance(retained[hit.source_id], Omit)
-            else {}
-          ),
-        }
-        for hit in hits
-      ),
-      "support": tuple(reopened[hit.source_id] for hit in hits),
-      "outcomes": outcomes,
-    },
+    "content": content,
+    "receipt": receipt,
   }
+
+
+def _evidence_groups(
+  by_id: dict[str, Memory],
+  hits: tuple[Hit, ...],
+) -> tuple[tuple[Hit, ...], tuple[dict[str, Any], ...]]:
+  grouped: dict[str, list[tuple[int, Hit]]] = {}
+  order = []
+  for rank, hit in enumerate(hits, start=1):
+    evidence_id = by_id[hit.source_id].record.evidence_id
+    if evidence_id is None:
+      raise LongMemError("memory_evidence_identity_missing")
+    if evidence_id not in grouped:
+      grouped[evidence_id] = []
+      order.append(evidence_id)
+    grouped[evidence_id].append((rank, hit))
+  representatives = tuple(grouped[evidence_id][0][1] for evidence_id in order)
+  values = tuple(
+    {
+      "evidence_id": evidence_id,
+      "representative_memory_id": grouped[evidence_id][0][1].source_id,
+      "contributing_memory_ids": tuple(hit.source_id for _, hit in grouped[evidence_id]),
+      "retrieval_routes": tuple(
+        {
+          "memory_id": hit.source_id,
+          "rank": rank,
+          "paths": _paths(hit.paths),
+        }
+        for rank, hit in grouped[evidence_id]
+      ),
+    }
+    for evidence_id in order
+  )
+  return representatives, values
+
+
+def _omit_partial_evidence(
+  content: str,
+  selected: tuple[Selected, ...],
+  *,
+  content_by_id: dict[str, str],
+  enabled: bool,
+) -> tuple[str, frozenset[str]]:
+  if not enabled:
+    return content, frozenset()
+  partial = tuple(
+    outcome
+    for outcome in selected
+    if outcome.candidate.source == "memory"
+    and outcome.content_chars < len(content_by_id[outcome.candidate.source_id])
+  )
+  if not partial:
+    return content, frozenset()
+  if len(partial) != 1 or partial[0] != selected[-1]:
+    raise LongMemError("memory_evidence_truncation_invalid")
+  fitted_chars = partial[0].content_chars
+  prefix = content[:-fitted_chars]
+  if prefix.endswith("\n"):
+    prefix = prefix[:-1]
+  return prefix, frozenset((partial[0].candidate.source_id,))
+
+
+def _memory_content(value: Memory) -> str:
+  quotes = _evidence_quotes(value)
+  evidence = "\n".join(f"{role.title()}: {quote}" for role, quote in quotes)
+  return (
+    f"Memory topic: {value.record.text}\n"
+    f"Source date: {value.record.source_date}\n"
+    f"Source evidence:\n{evidence}"
+  )
+
+
+def _evidence_quotes(value: Memory) -> tuple[tuple[str, str], ...]:
+  if value.record.evidence_id is None or not value.record.evidence:
+    raise LongMemError("memory_evidence_missing")
+  quotes = []
+  for span in value.record.evidence:
+    if span.turn_index >= len(value.session.turns):
+      raise LongMemError("memory_evidence_turn_missing")
+    turn = value.session.turns[span.turn_index]
+    if span.role != turn.role:
+      raise LongMemError("memory_evidence_role_mismatch")
+    if span.start < 0 or span.end > len(turn.content) or span.end <= span.start:
+      raise LongMemError("memory_evidence_span_invalid")
+    quote = turn.content[span.start : span.end]
+    if hashlib.sha256(quote.encode()).hexdigest() != span.text_sha256:
+      raise LongMemError("memory_evidence_text_mismatch")
+    quotes.append((span.role, quote))
+  return tuple(quotes)
 
 
 def _available_sessions(case: Case, *, availability: str) -> tuple[Session, ...]:
@@ -1528,7 +1656,7 @@ def _reopen(
     current_revision=source["revision"],
   )
   decision = support(value.record.source, current)
-  return {
+  reopened = {
     "record_id": value.record.record_id,
     "source_ref": value.record.source_ref,
     "source_occurrence_id": value.session.source_id,
@@ -1536,24 +1664,27 @@ def _reopen(
     "reopened_digest": current.digest,
     "decision": type(decision).__name__.lower(),
   }
+  if reopened["decision"] == "current" and value.record.evidence_id is not None:
+    try:
+      _evidence_quotes(value)
+    except LongMemError as exc:
+      return {**reopened, "decision": "invalid", "reason": str(exc)}
+  return reopened
 
 
-def _outcome(outcome: Selected | Omitted, *, exact: bool = False) -> dict[str, Any]:
+def _outcome(
+  outcome: Selected | Omitted,
+  *,
+  exact: bool = False,
+  omitted: frozenset[str] = frozenset(),
+) -> dict[str, Any]:
   candidate = outcome.candidate
   value = {
     "source_id": candidate.source_id,
     "candidate_rank": candidate.candidate_rank,
     "score": candidate.score,
     "text_hash": candidate.text_hash,
-    "paths": tuple(
-      {
-        "lane": path.lane,
-        "rank": path.rank,
-        "signal": path.signal,
-        "relation": path.relation,
-      }
-      for path in candidate.paths
-    ),
+    "paths": _paths(candidate.paths),
   }
   if exact:
     value = {
@@ -1562,9 +1693,23 @@ def _outcome(outcome: Selected | Omitted, *, exact: bool = False) -> dict[str, A
       "revision": candidate.revision,
       "source_digest": candidate.source_digest,
     }
+  if candidate.source_id in omitted:
+    return {**value, "selected": False, "reason": "char_budget"}
   if isinstance(outcome, Selected):
     return {**value, "selected": True, "rank": outcome.rank, "content_chars": outcome.content_chars}
   return {**value, "selected": False, "reason": outcome.reason}
+
+
+def _paths(paths: tuple[SelectionPath, ...]) -> tuple[dict[str, Any], ...]:
+  return tuple(
+    {
+      "lane": path.lane,
+      "rank": path.rank,
+      "signal": path.signal,
+      "relation": path.relation,
+    }
+    for path in paths
+  )
 
 
 def _metrics(ranked: tuple[str, ...], correct: tuple[str, ...]) -> dict[str, float] | None:

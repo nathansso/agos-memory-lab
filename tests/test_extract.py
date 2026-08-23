@@ -29,8 +29,21 @@ def test_extractor_checkpoints_resumes_and_compiles_without_labels(
       if "Business Administration" in prompt
       else "The user bought a new bicycle."
     )
+    quote = (
+      "I graduated with a degree in Business Administration."
+      if "Business Administration" in prompt
+      else "I bought a new bicycle."
+    )
     return extract.chat_model.ModelResult(
-      extract.Batch(memories=(text,)),
+      extract.Batch(
+        memories=(
+          extract.Draft(
+            text=text,
+            kind="fact",
+            evidence=(extract.EvidenceQuote(turn_index=0, quote=quote),),
+          ),
+        )
+      ),
       "gpt-5-2025-08-07",
       100,
       20,
@@ -56,13 +69,18 @@ def test_extractor_checkpoints_resumes_and_compiles_without_labels(
   assert first["summary"]["input_tokens"] == 200
   assert first["summary"]["output_tokens"] == 40
   assert first["window"]["future_sources_omitted"] == 1
-  assert values[0]["config"]["mode"] == "live-additive"
+  assert values[0]["schema"] == "agos-memory-lab-extractor-v2"
+  assert values[0]["revision"] == "longmem-source-backed-v1"
+  assert values[0]["config"]["mode"] == "live-source-backed"
   assert values[0]["config"]["availability"] == "causal"
   assert values[0]["config"]["request"]["model"] == "gpt-5"
   assert values[0]["config"]["response_models"] == ["gpt-5-2025-08-07"]
   assert all(value["kind"] == "fact" for value in values[1:])
-  assert all(value["confidence"] == 1.0 for value in values[1:])
-  assert all(value["supersedes"] == [] for value in values[1:])
+  assert all(value["state_key"] is None for value in values[1:])
+  assert all(
+    value["evidence"] == [{"turn_index": 0, "quote": "I bought a new bicycle."}]
+    for value in values[1:]
+  )
   assert all("question" not in value and "answer" not in value for value in values)
   assert "secret" not in state
   assert not extract._pending_path(out).exists()
@@ -81,6 +99,15 @@ def test_extractor_checkpoints_resumes_and_compiles_without_labels(
     "proposals": 2,
     "outcomes": {"accept": 1, "reject": 1, "replace": 0},
     "active_records": 1,
+    "historical_records": 1,
+    "evidence_validation": {
+      "outcomes": {"accept": 2, "reject": 0},
+      "reasons": {},
+    },
+    "state_key_records": 0,
+    "replacements": 0,
+    "state_key_collisions": 0,
+    "rejected_updates": 0,
   }
 
 
@@ -201,22 +228,34 @@ def test_plan_reports_exact_calls_without_credentials_or_writes(tmp_path: Path) 
   assert not tuple(tmp_path.iterdir())
 
 
-def test_model_output_is_only_bounded_memory_text() -> None:
+def test_model_output_is_bounded_structured_source_evidence() -> None:
   schema = extract.Batch.model_json_schema()
   memories = schema["properties"]["memories"]
 
   assert memories["maxItems"] == 32
-  assert memories["items"] == {"type": "string"}
-  assert "kind" not in json.dumps(schema)
+  assert memories["items"] == {"$ref": "#/$defs/Draft"}
+  assert schema["$defs"]["Draft"]["properties"]["kind"]["enum"] == [
+    "event",
+    "fact",
+    "preference",
+  ]
+  assert schema["$defs"]["Draft"]["properties"]["evidence"]["minItems"] == 1
+  assert schema["$defs"]["Draft"]["properties"]["evidence"]["maxItems"] == 4
   assert "confidence" not in json.dumps(schema)
-  assert extract.Batch(memories=("  The user   likes tea.  ",)).memories == (
-    "The user likes tea.",
+  draft = extract.Draft(
+    text="  The user   likes tea.  ",
+    kind="preference",
+    evidence=(extract.EvidenceQuote(turn_index=2, quote="I  like tea."),),
   )
-  assert extract.Batch(memories=(" ", "The user likes tea." * 100)).memories == (
-    "The user likes tea." * 100,
-  )
+  assert draft.text == "The user likes tea."
+  assert draft.evidence[0].quote == "I  like tea."
+  assert draft.state_key is None
   with pytest.raises(ValueError):
-    extract.Batch(memories=("x",) * 33)
+    extract.Batch(memories=(draft,) * 33)
+  with pytest.raises(ValueError):
+    extract.Draft(text="x", kind="fact", evidence=())
+  with pytest.raises(ValueError):
+    extract.EvidenceQuote(turn_index=True, quote="exact")
 
 
 def test_specific_assistant_information_is_an_explicit_extraction_source() -> None:
@@ -229,14 +268,23 @@ def test_specific_assistant_information_is_an_explicit_extraction_source() -> No
         "user: What are examples of two-factor authentication?\n"
         "assistant: Biometric authentication and one-time passwords are examples."
       ),
+      turns=(
+        longmem.Turn(role="user", content="What are examples of two-factor authentication?"),
+        longmem.Turn(
+          role="assistant",
+          content="Biometric authentication and one-time passwords are examples.",
+        ),
+      ),
     )
   )
 
-  assert extract._PROMPT_REVISION == "longmem-additive-v3"
+  assert extract._PROMPT_REVISION == "longmem-source-backed-v1"
   assert "specific recommendations, instructions, solutions, researched facts" in prompt
   assert "even when they are not personal facts about the user" in prompt
   assert "Preserve who supplied the information" in prompt
   assert "Preserve concrete examples, names, numbers, dates, and alternatives" in prompt
+  assert "zero-based turn_index" in prompt
+  assert "Do not emit record or supersession IDs" in prompt
   assert "Biometric authentication and one-time passwords" in prompt
 
 

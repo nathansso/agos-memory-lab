@@ -677,6 +677,157 @@ def test_memory_governance_rejects_a_record_from_another_case(tmp_path: Path) ->
     )
 
 
+def test_source_backed_memory_ranks_compact_text_but_renders_exact_evidence(
+  tmp_path: Path,
+) -> None:
+  artifact_path, artifact_sha256 = _source_backed_artifact(tmp_path)
+  out = tmp_path / "source-backed-receipt.json"
+  contexts = tmp_path / "source-backed-contexts.jsonl"
+
+  _run(
+    "run",
+    "--file",
+    str(FIXTURE),
+    "--sha256",
+    FIXTURE_SHA256,
+    "--revision",
+    "fixture-v1",
+    "--source",
+    "memories",
+    "--artifact",
+    str(artifact_path),
+    "--artifact-sha256",
+    artifact_sha256,
+    "--retriever",
+    "lexical",
+    "--candidates",
+    "2",
+    "--top-k",
+    "2",
+    "--out",
+    str(out),
+    "--contexts",
+    str(contexts),
+  )
+
+  receipt = json.loads(out.read_text())
+  update = receipt["cases"][1]
+  context = json.loads(contexts.read_text().splitlines()[1])["context"]
+  artifact = memory.load(artifact_path, sha256=artifact_sha256)
+  records = tuple(record for record in artifact.records if record.case_id == "update")
+  sessions = {session.source_id: session for session in longmem._load(FIXTURE)[1].sessions}
+  entries = longmem._memory_entries(
+    tuple(
+      longmem.Memory(record=record, session=sessions[record.source.fragment])
+      for record in records
+    )
+  )
+
+  assert {entry.text for entry in entries} == {record.text for record in records}
+  assert len(update["retrieved_memory_ids"]) == 2
+  assert len(update["selected_memory_ids"]) == 1
+  assert context.count("My favorite color is now green.") == 1
+  assert "Source date: 2024/02/02 (Fri) 12:00" in context
+  assert "Source evidence:\nUser: My favorite color is now green." in context
+  assert update["kernel"]["ranked_record_count"] == 2
+  assert update["kernel"]["distinct_evidence_value_count"] == 1
+  assert update["kernel"]["duplicate_records_collapsed"] == 1
+  assert update["kernel"]["distinct_source_sessions_selected"] == 1
+  evidence_value = update["kernel"]["evidence_values"][0]
+  assert evidence_value["selected"] is True
+  assert set(evidence_value["contributing_memory_ids"]) == set(update["retrieved_memory_ids"])
+  assert [route["rank"] for route in evidence_value["retrieval_routes"]] == [1, 2]
+
+
+def test_source_backed_reader_omits_invalid_reopened_evidence(tmp_path: Path) -> None:
+  artifact_path, artifact_sha256 = _source_backed_artifact(tmp_path)
+  artifact = memory.load(artifact_path, sha256=artifact_sha256)
+  case = longmem._load(FIXTURE)[1]
+  source = {
+    "repository": "custom",
+    "revision": "fixture-v1",
+    "sha256": FIXTURE_SHA256,
+    "size": FIXTURE.stat().st_size,
+  }
+  args = SimpleNamespace(
+    source="memories",
+    artifact=artifact_path,
+    artifact_sha256=artifact_sha256,
+  )
+  _, grouped = longmem._load_memories(args, source=source, cases=longmem._load(FIXTURE))
+  changed = replace(
+    case,
+    sessions=tuple(
+      replace(session, turns=(longmem.Turn(role="user", content="changed"), *session.turns[1:]))
+      if session.source_id == "1:new-color"
+      else session
+      for session in case.sessions
+    ),
+  )
+  values = tuple(
+    replace(value, session=next(session for session in changed.sessions if session.source_id == value.session.source_id))
+    for value in grouped["update"]
+  )
+  hits = tuple(longmem.Hit(value.record.record_id) for value in values)
+
+  result = longmem._govern_memory(
+    changed,
+    values,
+    hits,
+    artifact=artifact,
+    source=source,
+    retriever="lexical",
+    top_k=2,
+    chars=1_000,
+    lexical_weight=0,
+  )
+
+  assert result["selected_memory_ids"] == ()
+  assert result["content"] == ""
+  assert {item["decision"] for item in result["receipt"]["support"]} == {"invalid"}
+  assert {item["reason"] for item in result["receipt"]["support"]} == {
+    "memory_evidence_span_invalid"
+  }
+
+
+def test_source_backed_reader_never_emits_partial_evidence(tmp_path: Path) -> None:
+  artifact_path, artifact_sha256 = _source_backed_artifact(tmp_path)
+  artifact = memory.load(artifact_path, sha256=artifact_sha256)
+  cases = longmem._load(FIXTURE)
+  source = {
+    "repository": "custom",
+    "revision": "fixture-v1",
+    "sha256": FIXTURE_SHA256,
+    "size": FIXTURE.stat().st_size,
+  }
+  args = SimpleNamespace(
+    source="memories",
+    artifact=artifact_path,
+    artifact_sha256=artifact_sha256,
+  )
+  _, grouped = longmem._load_memories(args, source=source, cases=cases)
+  values = grouped["update"]
+  hit = longmem.Hit(values[0].record.record_id)
+
+  result = longmem._govern_memory(
+    cases[1],
+    values,
+    (hit,),
+    artifact=artifact,
+    source=source,
+    retriever="lexical",
+    top_k=1,
+    chars=40,
+    lexical_weight=0,
+  )
+
+  assert result["selected_memory_ids"] == ()
+  assert result["content"] == ""
+  assert result["receipt"]["included_count"] == 0
+  assert result["receipt"]["outcomes"][0]["selected"] is False
+  assert result["receipt"]["outcomes"][0]["reason"] == "char_budget"
+
+
 def test_oracle_retrieval_is_perfect_on_eligible_fixture_cases(tmp_path: Path) -> None:
   out = tmp_path / "oracle.json"
   _run(
@@ -1417,6 +1568,45 @@ def _resign_ranking(value: dict[str, Any]) -> None:
   value["receipt_sha256"] = longmem._digest(
     {key: item for key, item in value.items() if key != "receipt_sha256"}
   )
+
+
+def _source_backed_artifact(tmp_path: Path) -> tuple[Path, str]:
+  case = memory._sources(longmem._load(FIXTURE))[1]
+  session = next(session for session in case.sessions if session.source_id == "1:new-color")
+  header = {
+    "type": "extractor",
+    "schema": "agos-memory-lab-extractor-v2",
+    "name": "agos-memory-lab",
+    "revision": "longmem-source-backed-v1",
+    "config": {"availability": "causal", "mode": "fixture-source-backed"},
+  }
+  rows = [
+    {
+      "type": "proposal",
+      "case_id": "update",
+      "source_id": session.source_id,
+      "session_date": session.date,
+      "source_digest": memory.source_digest(session.content),
+      "ordinal": ordinal,
+      "proposal_id": f"green-{ordinal}",
+      "kind": kind,
+      "text": text,
+      "evidence": [{"turn_index": 0, "quote": "My favorite color is now green."}],
+      "state_key": None,
+    }
+    for ordinal, (kind, text) in enumerate(
+      (
+        ("preference", "The user's current favorite color is green."),
+        ("fact", "Green is the color the user currently identifies as a favorite."),
+      ),
+      start=1,
+    )
+  ]
+  extractor = tmp_path / "source-backed-extractor.jsonl"
+  extractor.write_text(
+    "".join(f"{json.dumps(value, sort_keys=True)}\n" for value in [header, *rows])
+  )
+  return _artifact(tmp_path, extractor=extractor)
 
 
 def _run(*args: str, check: bool = True) -> subprocess.CompletedProcess[str]:

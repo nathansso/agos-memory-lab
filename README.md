@@ -548,9 +548,11 @@ question, answer, answer-session IDs, or abstention label. It checkpoints each
 completed source and blocks an automatic repeat after an unknown outcome.
 Specific information supplied by either the user or assistant is eligible;
 generic acknowledgments and assistant restatements are not. The model returns
-only bounded memory text, preserving who supplied it. The host deterministically
-emits `kind=fact` and `confidence=1.0`, so this treatment does not rank on
-model-invented categories or uncalibrated confidence scores.
+bounded structured drafts: compact retrieval text, `event`/`fact`/`preference`,
+one to four exact turn quotes, and an optional exact state key. The host owns
+confidence, expiry, canonical offsets, evidence and record identities, and
+replacement lineage. See
+[`docs/memory-read-write-contract-v2.md`](docs/memory-read-write-contract-v2.md).
 
 Plan a window before providing credentials or writing output:
 
@@ -603,10 +605,10 @@ usage, then authorize a larger fixed window only if the evidence warrants it.
 experiment:
 
 ```text
-pinned sessions + frozen extractor rows
-  -> exact source validation
+pinned sessions + frozen structured extractor rows
+  -> exact quote and source validation
   -> agos_memory.admit()
-  -> immutable, content-addressed memory artifact
+  -> immutable, content-addressed source-backed memory artifact
 ```
 
 The checked-in extractor is synthetic and exists only to prove the contract
@@ -622,12 +624,14 @@ uv run python memory.py \
   --out runs/fixture-memory.json
 ```
 
-Every proposal binds one case, session occurrence, date, digest, extractor
-identity, and ordinal. The compiler applies proposals chronologically, records
-every accept, reject, and replacement, and keeps replacement as lineage. The
-pure compiler does not receive benchmark questions, answers, answer-session
-IDs, or abstention labels. Retention, retrieval, reader calls, and judging
-remain separate stages.
+Every v2 proposal binds one case, session occurrence, date, digest, extractor
+identity, ordinal, and one to four exact evidence spans. The compiler applies
+proposals in canonical source order, derives replacement from exact state keys,
+records every evidence rejection, accept, admission rejection, and replacement,
+and keeps replacement as lineage. V1 remains an explicit read-only format and
+is never heuristically converted. The pure compiler does not receive benchmark
+questions, answers, answer-session IDs, or abstention labels. Retention,
+retrieval, reader calls, and judging remain separate stages.
 
 The compiler prints the artifact file SHA-256. Use that exact value to freeze
 the memory ranking, then replay the ranking's printed file hash:
@@ -659,14 +663,17 @@ uv run python longmem.py select \
   --contexts runs/fixture-memory-contexts.jsonl
 ```
 
-The runner validates the artifact hashes, identities, and active records, then
-binds them to the exact benchmark and dataset. Retrieval sees only active
-admitted memory text. The stateless experiment gives `retain()` the source
+The runner validates the artifact hashes, identities, evidence spans, and active
+records, then binds them to the exact benchmark and dataset. Retrieval sees only
+active admitted compact text. V2 reader values are projected from reopened exact
+spans; records with identical evidence collapse before bounded selection. The
+stateless experiment gives `retain()` the source
 time, optional expiry, and zero prior
 exposures or attributed uses; it does not claim durable usage history. The
 retriever supplies routes, `select()` owns order and bounds, and every selected
-record must pass `support()` against its exact pinned session before its text is
-rendered. Gold labels enter only the metrics stage.
+record must pass `support()` against its exact pinned session before its evidence
+is rendered. Compact retrieval text is never a fallback for invalid v2 evidence.
+Gold labels enter only the metrics stage.
 
 ## Compare
 

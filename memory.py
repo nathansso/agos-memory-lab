@@ -26,8 +26,10 @@ from agos_memory.types import (
 import longmem
 
 
-_SCHEMA = "agos-memory-lab-memory-v1"
-_EXTRACTOR_SCHEMA = "agos-memory-lab-extractor-v1"
+_SCHEMA_V1 = "agos-memory-lab-memory-v1"
+_SCHEMA_V2 = "agos-memory-lab-memory-v2"
+_EXTRACTOR_V1 = "agos-memory-lab-extractor-v1"
+_EXTRACTOR_V2 = "agos-memory-lab-extractor-v2"
 _AVAILABILITY = frozenset(("released", "causal"))
 _KINDS = frozenset(("event", "fact", "preference"))
 _RULES = AdmissionRules(
@@ -44,6 +46,7 @@ _RULES = AdmissionRules(
 
 @dataclass(frozen=True, slots=True)
 class Extractor:
+  schema: str
   name: str
   revision: str
   config_json: str
@@ -58,7 +61,7 @@ class Extractor:
   @property
   def identity(self) -> dict[str, Any]:
     return {
-      "schema": _EXTRACTOR_SCHEMA,
+      "schema": self.schema,
       "name": self.name,
       "revision": self.revision,
       "config": self.config,
@@ -78,6 +81,23 @@ class ExtractorRow:
   confidence: float
   supersedes: tuple[str, ...]
   expires_days: int | None
+  evidence: tuple["EvidenceDraft", ...] = ()
+  state_key: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class EvidenceDraft:
+  turn_index: int
+  quote: str
+
+
+@dataclass(frozen=True, slots=True)
+class EvidenceSpan:
+  turn_index: int
+  start: int
+  end: int
+  text_sha256: str
+  role: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -86,6 +106,7 @@ class Source:
   date: str
   at: datetime
   content: str
+  turns: tuple[longmem.Turn, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -106,6 +127,9 @@ class Record:
   source_ref: str
   source_date: str
   source: SourceDependency
+  state_key: str | None = None
+  evidence_id: str | None = None
+  evidence: tuple[EvidenceSpan, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -126,6 +150,7 @@ class Admission:
 
 @dataclass(frozen=True, slots=True)
 class Artifact:
+  schema: str
   artifact_id: str
   run_id: str
   sha256: str
@@ -147,7 +172,7 @@ class Artifact:
 
   @property
   def identity(self) -> dict[str, Any]:
-    return {
+    identity = {
       "artifact_id": self.artifact_id,
       "compiler_run_id": self.run_id,
       "sha256": self.sha256,
@@ -161,9 +186,14 @@ class Artifact:
       },
       "admission": self.admission.value(),
     }
+    return {**identity, "schema": self.schema} if self.schema != _SCHEMA_V1 else identity
 
 
 class MemoryCompileError(Exception):
+  pass
+
+
+class EvidenceValidationError(Exception):
   pass
 
 
@@ -183,7 +213,8 @@ def main() -> None:
       extractor=extractor,
     )
     receipt = _receipt(source=source, extractor=extractor, artifact=artifact)
-    out = args.out or Path("runs") / f"memory-{receipt['artifact']['artifact_id'][:12]}.json"
+    prefix = "memory-v2" if artifact["schema"] == _SCHEMA_V2 else "memory"
+    out = args.out or Path("runs") / f"{prefix}-{receipt['artifact']['artifact_id'][:12]}.json"
     longmem._write(out, receipt)
     print(
       json.dumps(
@@ -234,7 +265,10 @@ def load(path: Path, *, sha256: str) -> Artifact:
     keys={"schema", "inputs", "artifact", "run_id", "receipt_sha256"},
     error="memory_artifact_receipt_invalid",
   )
-  if receipt["schema"] != "agos-memory-lab-memory-compile-v1":
+  if receipt["schema"] not in {
+    "agos-memory-lab-memory-compile-v1",
+    "agos-memory-lab-memory-compile-v2",
+  }:
     raise MemoryCompileError("memory_artifact_receipt_invalid")
   receipt_sha256 = _sha256(
     receipt["receipt_sha256"],
@@ -256,6 +290,12 @@ def load(path: Path, *, sha256: str) -> Artifact:
 
 
 def _artifact(receipt: dict[str, Any], *, sha256: str) -> Artifact:
+  if receipt["schema"] == "agos-memory-lab-memory-compile-v1":
+    return _artifact_v1(receipt, sha256=sha256)
+  return _artifact_v2(receipt, sha256=sha256)
+
+
+def _artifact_v1(receipt: dict[str, Any], *, sha256: str) -> Artifact:
   inputs = _object(
     receipt["inputs"],
     keys={"dataset", "extractor"},
@@ -291,7 +331,7 @@ def _artifact(receipt: dict[str, Any], *, sha256: str) -> Artifact:
     },
     error="memory_artifact_invalid",
   )
-  if artifact["schema"] != _SCHEMA:
+  if artifact["schema"] != _SCHEMA_V1:
     raise MemoryCompileError("memory_artifact_invalid")
   artifact_id = _sha256(artifact["artifact_id"], error="memory_artifact_identity_invalid")
   artifact_body = {key: item for key, item in artifact.items() if key != "artifact_id"}
@@ -341,6 +381,7 @@ def _artifact(receipt: dict[str, Any], *, sha256: str) -> Artifact:
   if summary != expected_summary:
     raise MemoryCompileError("memory_artifact_summary_mismatch")
   return Artifact(
+    schema=_SCHEMA_V1,
     artifact_id=artifact_id,
     run_id=receipt["run_id"],
     sha256=sha256,
@@ -362,13 +403,120 @@ def _artifact(receipt: dict[str, Any], *, sha256: str) -> Artifact:
   )
 
 
+def _artifact_v2(receipt: dict[str, Any], *, sha256: str) -> Artifact:
+  inputs = _object(
+    receipt["inputs"],
+    keys={"dataset", "extractor"},
+    error="memory_artifact_inputs_invalid",
+  )
+  dataset_input = _object(
+    inputs["dataset"],
+    keys={"repository", "revision", "sha256", "size"},
+    error="memory_artifact_dataset_invalid",
+  )
+  extractor_input = _object(
+    inputs["extractor"],
+    keys={"sha256", "size"},
+    error="memory_artifact_extractor_invalid",
+  )
+  _sha256(dataset_input["sha256"], error="memory_artifact_dataset_invalid")
+  _size(dataset_input["size"], error="memory_artifact_dataset_invalid")
+  _sha256(extractor_input["sha256"], error="memory_artifact_extractor_invalid")
+  _size(extractor_input["size"], error="memory_artifact_extractor_invalid")
+
+  artifact = _object(
+    receipt["artifact"],
+    keys={
+      "schema",
+      "kernel",
+      "benchmark",
+      "dataset",
+      "extractor",
+      "rules",
+      "summary",
+      "cases",
+      "artifact_id",
+    },
+    error="memory_artifact_invalid",
+  )
+  if artifact["schema"] != _SCHEMA_V2:
+    raise MemoryCompileError("memory_artifact_invalid")
+  artifact_id = _sha256(artifact["artifact_id"], error="memory_artifact_identity_invalid")
+  artifact_body = {key: item for key, item in artifact.items() if key != "artifact_id"}
+  if artifact_id != _digest(artifact_body):
+    raise MemoryCompileError("memory_artifact_identity_mismatch")
+  kernel = _text(artifact["kernel"], error="memory_artifact_kernel_invalid")
+  benchmark = _object(
+    artifact["benchmark"],
+    keys={"repository", "revision"},
+    error="memory_artifact_benchmark_invalid",
+  )
+  dataset = _object(
+    artifact["dataset"],
+    keys={"repository", "revision"},
+    error="memory_artifact_dataset_invalid",
+  )
+  repository = _text(dataset["repository"], error="memory_artifact_dataset_invalid")
+  revision = _text(dataset["revision"], error="memory_artifact_dataset_invalid")
+  if dataset_input["repository"] != repository or dataset_input["revision"] != revision:
+    raise MemoryCompileError("memory_artifact_dataset_mismatch")
+  extractor = _extractor_identity_v2(artifact["extractor"])
+  records, admission, summary = _records_v2(
+    artifact["cases"],
+    extractor=extractor,
+    dataset_repository=repository,
+    dataset_revision=revision,
+  )
+  if artifact["summary"] != summary:
+    raise MemoryCompileError("memory_artifact_summary_mismatch")
+  return Artifact(
+    schema=_SCHEMA_V2,
+    artifact_id=artifact_id,
+    run_id=receipt["run_id"],
+    sha256=sha256,
+    kernel=kernel,
+    benchmark_repository=_text(
+      benchmark["repository"], error="memory_artifact_benchmark_invalid"
+    ),
+    benchmark_revision=_text(
+      benchmark["revision"], error="memory_artifact_benchmark_invalid"
+    ),
+    dataset_repository=repository,
+    dataset_revision=revision,
+    dataset_sha256=dataset_input["sha256"],
+    dataset_size=dataset_input["size"],
+    extractor_name=extractor["name"],
+    extractor_revision=extractor["revision"],
+    extractor_config_json=_canonical(extractor["config"]).decode(),
+    extractor_sha256=extractor_input["sha256"],
+    extractor_size=extractor_input["size"],
+    availability=_availability(extractor["config"]),
+    admission=admission,
+    records=records,
+  )
+
+
+def _extractor_identity_v2(value: Any) -> dict[str, Any]:
+  extractor = _object(
+    value,
+    keys={"schema", "name", "revision", "config"},
+    error="memory_artifact_extractor_invalid",
+  )
+  if extractor["schema"] != _EXTRACTOR_V2 or not isinstance(extractor["config"], dict):
+    raise MemoryCompileError("memory_artifact_extractor_invalid")
+  _text(extractor["name"], error="memory_artifact_extractor_invalid")
+  _text(extractor["revision"], error="memory_artifact_extractor_invalid")
+  _canonical(extractor["config"])
+  return extractor
+
+
 def _extractor_identity(value: Any) -> dict[str, Any]:
   extractor = _object(
     value,
     keys={"schema", "name", "revision", "config"},
     error="memory_artifact_extractor_invalid",
   )
-  if extractor["schema"] != _EXTRACTOR_SCHEMA or not isinstance(extractor["config"], dict):
+  if extractor["schema"] != _EXTRACTOR_V1 or not isinstance(extractor["config"], dict):
     raise MemoryCompileError("memory_artifact_extractor_invalid")
   _text(extractor["name"], error="memory_artifact_extractor_invalid")
   _text(extractor["revision"], error="memory_artifact_extractor_invalid")
@@ -447,6 +595,249 @@ def _records(
     outcomes=tuple(outcomes.items()),
     reasons=tuple(sorted(reasons.items())),
   )
+
+
+def _records_v2(
+  values: Any,
+  *,
+  extractor: dict[str, Any],
+  dataset_repository: str,
+  dataset_revision: str,
+) -> tuple[tuple[Record, ...], Admission, dict[str, Any]]:
+  if not isinstance(values, list):
+    raise MemoryCompileError("memory_artifact_cases_invalid")
+  case_ids: list[str] = []
+  records: list[Record] = []
+  seen: set[str] = set()
+  outcomes = {"accept": 0, "reject": 0, "replace": 0}
+  reasons: dict[str, int] = {}
+  evidence_outcomes = {"accept": 0, "reject": 0}
+  evidence_reasons: dict[str, int] = {}
+  proposals = 0
+  state_key_records = 0
+  state_key_collisions = 0
+  rejected_updates = 0
+  historical_records = 0
+  for value in values:
+    case = _object(
+      value,
+      keys={"case_id", "cutoff", "decisions", "active_record_ids", "historical_record_ids"},
+      error="memory_artifact_case_invalid",
+    )
+    case_id = _text(case["case_id"], error="memory_artifact_case_invalid")
+    case_ids.append(case_id)
+    if _instant(case["cutoff"]) is None or not isinstance(case["decisions"], list):
+      raise MemoryCompileError("memory_artifact_case_invalid")
+    accepted: dict[str, dict[str, Any]] = {}
+    for decision in case["decisions"]:
+      if not isinstance(decision, dict) or decision.get("outcome") not in outcomes:
+        raise MemoryCompileError("memory_artifact_decision_invalid")
+      outcome = decision["outcome"]
+      outcomes[outcome] += 1
+      proposals += 1
+      state_key = decision.get("state_key")
+      if state_key is not None:
+        _text(state_key, error="memory_artifact_state_key_invalid")
+        state_key_records += 1
+      proposal = decision.get("proposal")
+      supersedes = proposal.get("supersedes") if isinstance(proposal, dict) else None
+      if not isinstance(supersedes, list):
+        raise MemoryCompileError("memory_artifact_proposal_invalid")
+      if supersedes:
+        state_key_collisions += 1
+        if outcome == "reject":
+          rejected_updates += 1
+      validation = decision.get("evidence_validation")
+      if not isinstance(validation, dict) or validation.get("outcome") not in evidence_outcomes:
+        raise MemoryCompileError("memory_artifact_evidence_validation_invalid")
+      evidence_outcome = validation["outcome"]
+      evidence_outcomes[evidence_outcome] += 1
+      if evidence_outcome == "reject":
+        if set(validation) != {"outcome", "reason"} or outcome != "reject":
+          raise MemoryCompileError("memory_artifact_evidence_validation_invalid")
+        evidence_reason = _text(
+          validation["reason"], error="memory_artifact_evidence_validation_invalid"
+        )
+        evidence_reasons[evidence_reason] = evidence_reasons.get(evidence_reason, 0) + 1
+      elif set(validation) != {"outcome"}:
+        raise MemoryCompileError("memory_artifact_evidence_validation_invalid")
+      if outcome == "reject":
+        reason = _text(decision.get("reason"), error="memory_artifact_decision_invalid")
+        reasons[reason] = reasons.get(reason, 0) + 1
+        continue
+      record_id = _text(
+        decision.get("record_id"), error="memory_artifact_record_identity_invalid"
+      )
+      if record_id in accepted:
+        raise MemoryCompileError("memory_artifact_record_identity_duplicated")
+      accepted[record_id] = decision
+
+    active = case["active_record_ids"]
+    historical = case["historical_record_ids"]
+    if (
+      not isinstance(active, list)
+      or not isinstance(historical, list)
+      or active != sorted(set(active))
+      or historical != sorted(set(historical))
+      or set(historical) != set(accepted)
+      or not set(active) <= set(historical)
+    ):
+      raise MemoryCompileError("memory_artifact_active_records_invalid")
+    historical_records += len(historical)
+    for record_id in active:
+      if record_id in seen:
+        raise MemoryCompileError("memory_artifact_active_record_missing")
+      seen.add(record_id)
+      records.append(
+        _record_v2(
+          case_id=case_id,
+          decision=accepted[record_id],
+          extractor=extractor,
+          dataset_repository=dataset_repository,
+          dataset_revision=dataset_revision,
+        )
+      )
+  if case_ids != sorted(set(case_ids)):
+    raise MemoryCompileError("memory_artifact_case_identity_invalid")
+  admission = Admission(
+    cases=len(case_ids),
+    proposals=proposals,
+    outcomes=tuple(outcomes.items()),
+    reasons=tuple(sorted(reasons.items())),
+  )
+  summary = {
+    "cases": admission.cases,
+    "proposals": admission.proposals,
+    "outcomes": dict(admission.outcomes),
+    "active_records": len(records),
+    "historical_records": historical_records,
+    "evidence_validation": {
+      "outcomes": evidence_outcomes,
+      "reasons": dict(sorted(evidence_reasons.items())),
+    },
+    "state_key_records": state_key_records,
+    "replacements": outcomes["replace"],
+    "state_key_collisions": state_key_collisions,
+    "rejected_updates": rejected_updates,
+  }
+  return tuple(records), admission, summary
+
+
+def _record_v2(
+  *,
+  case_id: str,
+  decision: dict[str, Any],
+  extractor: dict[str, Any],
+  dataset_repository: str,
+  dataset_revision: str,
+) -> Record:
+  outcome = decision["outcome"]
+  keys = {
+    "proposal_id",
+    "ordinal",
+    "source",
+    "proposal",
+    "state_key",
+    "evidence_validation",
+    "evidence_id",
+    "evidence",
+    "outcome",
+    "expires_at",
+    "record_id",
+  }
+  if outcome == "replace":
+    keys.add("replaced_record_ids")
+  if set(decision) != keys:
+    raise MemoryCompileError("memory_artifact_record_invalid")
+  ordinal = decision["ordinal"]
+  if not isinstance(ordinal, int) or isinstance(ordinal, bool) or ordinal < 1:
+    raise MemoryCompileError("memory_artifact_record_invalid")
+  _text(decision["proposal_id"], error="memory_artifact_record_invalid")
+  record_id = _text(decision["record_id"], error="memory_artifact_record_identity_invalid")
+  record = {key: item for key, item in decision.items() if key not in {"proposal_id", "record_id"}}
+  expected_id = "memory:" + _digest(
+    {
+      "schema": "agos-memory-lab-record-v2",
+      "extractor": extractor,
+      "decision": record,
+    }
+  )
+  if record_id != expected_id:
+    raise MemoryCompileError("memory_artifact_record_identity_mismatch")
+  source_ref, source_date, source = _record_source(
+    decision["source"],
+    case_id=case_id,
+    dataset_repository=dataset_repository,
+    dataset_revision=dataset_revision,
+  )
+  proposal = _record_proposal(decision["proposal"], case_id=case_id, source_ref=source_ref)
+  state_key = decision["state_key"]
+  if state_key is not None:
+    state_key = _text(state_key, error="memory_artifact_state_key_invalid")
+  evidence = _evidence_spans(decision["evidence"])
+  evidence_id = _text(decision["evidence_id"], error="memory_artifact_evidence_identity_invalid")
+  expected_evidence_id = "evidence:" + _digest(
+    {
+      "schema": "agos-memory-lab-evidence-v1",
+      "source_ref": source_ref,
+      "spans": [_span(span) for span in evidence],
+    }
+  )
+  if evidence_id != expected_evidence_id:
+    raise MemoryCompileError("memory_artifact_evidence_identity_mismatch")
+  replaced = decision.get("replaced_record_ids", [])
+  if not isinstance(replaced, list) or replaced != sorted(set(replaced)):
+    raise MemoryCompileError("memory_artifact_replacement_invalid")
+  if (outcome == "accept" and proposal.supersedes) or (
+    outcome == "replace" and tuple(replaced) != proposal.supersedes
+  ):
+    raise MemoryCompileError("memory_artifact_replacement_mismatch")
+  return Record(
+    record_id=record_id,
+    case_id=case_id,
+    kind=proposal.kind,
+    text=proposal.text,
+    confidence=proposal.confidence,
+    expires_at=_instant(decision["expires_at"]),
+    source_ref=source_ref,
+    source_date=source_date,
+    source=source,
+    state_key=state_key,
+    evidence_id=evidence_id,
+    evidence=evidence,
+  )
+
+
+def _evidence_spans(value: Any) -> tuple[EvidenceSpan, ...]:
+  if not isinstance(value, list) or not 1 <= len(value) <= 4:
+    raise MemoryCompileError("memory_artifact_evidence_invalid")
+  spans = []
+  identities = set()
+  for item in value:
+    span = _object(
+      item,
+      keys={"turn_index", "start", "end", "text_sha256", "role"},
+      error="memory_artifact_evidence_invalid",
+    )
+    turn_index, start, end = span["turn_index"], span["start"], span["end"]
+    if any(not isinstance(number, int) or isinstance(number, bool) for number in (turn_index, start, end)):
+      raise MemoryCompileError("memory_artifact_evidence_invalid")
+    if turn_index < 0 or start < 0 or end <= start or (turn_index, start, end) in identities:
+      raise MemoryCompileError("memory_artifact_evidence_invalid")
+    identities.add((turn_index, start, end))
+    role = _text(span["role"], error="memory_artifact_evidence_invalid")
+    if role not in {"user", "assistant"}:
+      raise MemoryCompileError("memory_artifact_evidence_invalid")
+    spans.append(
+      EvidenceSpan(
+        turn_index=turn_index,
+        start=start,
+        end=end,
+        text_sha256=_sha256(span["text_sha256"], error="memory_artifact_evidence_invalid"),
+        role=role,
+      )
+    )
+  return tuple(spans)
 
 
 def _record(
@@ -609,6 +1000,7 @@ def _sources(cases: tuple[Any, ...]) -> tuple[SourceCase, ...]:
           date=session.date,
           at=session.at,
           content=session.content,
+          turns=session.turns,
         )
         for session in case.sessions
       ),
@@ -618,6 +1010,26 @@ def _sources(cases: tuple[Any, ...]) -> tuple[SourceCase, ...]:
 
 
 def _compile(
+  cases: tuple[SourceCase, ...],
+  *,
+  dataset_repository: str,
+  dataset_revision: str,
+  benchmark_repository: str,
+  benchmark_revision: str,
+  extractor: Extractor,
+) -> dict[str, Any]:
+  compiler = _compile_v1 if extractor.schema == _EXTRACTOR_V1 else _compile_v2
+  return compiler(
+    cases,
+    dataset_repository=dataset_repository,
+    dataset_revision=dataset_revision,
+    benchmark_repository=benchmark_repository,
+    benchmark_revision=benchmark_revision,
+    extractor=extractor,
+  )
+
+
+def _compile_v1(
   cases: tuple[SourceCase, ...],
   *,
   dataset_repository: str,
@@ -722,7 +1134,7 @@ def _compile(
     )
 
   return {
-    "schema": _SCHEMA,
+    "schema": _SCHEMA_V1,
     "kernel": version("agos-memory"),
     "benchmark": {
       "repository": benchmark_repository,
@@ -741,6 +1153,271 @@ def _compile(
       "active_records": sum(len(case["active_record_ids"]) for case in compiled),
     },
     "cases": compiled,
+  }
+
+
+def _compile_v2(
+  cases: tuple[SourceCase, ...],
+  *,
+  dataset_repository: str,
+  dataset_revision: str,
+  benchmark_repository: str,
+  benchmark_revision: str,
+  extractor: Extractor,
+) -> dict[str, Any]:
+  availability = _availability(extractor.config)
+  by_case = {case.case_id: case for case in cases}
+  sessions_by_case = {
+    case_id: {session.source_id: session for session in case.sessions}
+    for case_id, case in by_case.items()
+  }
+  rows_by_case: dict[str, list[ExtractorRow]] = {}
+  for row in extractor.rows:
+    rows_by_case.setdefault(row.case_id, []).append(row)
+  _validate_rows(
+    extractor.rows,
+    by_case=by_case,
+    sessions_by_case=sessions_by_case,
+    availability=availability,
+  )
+
+  extractor_identity = extractor.identity
+  compiled = []
+  counts = {"accept": 0, "reject": 0, "replace": 0}
+  evidence_counts = {"accept": 0, "reject": 0}
+  evidence_reasons: dict[str, int] = {}
+  state_key_records = 0
+  state_key_collisions = 0
+  rejected_updates = 0
+  historical_records = 0
+
+  for case_id in sorted(rows_by_case):
+    case = by_case[case_id]
+    sessions = sessions_by_case[case_id]
+    rows = sorted(
+      rows_by_case[case_id],
+      key=lambda row: (sessions[row.source_id].at, row.source_id, row.ordinal),
+    )
+    active: dict[str, ExistingRecord] = {}
+    active_state: dict[tuple[str, str], str] = {}
+    historical: list[str] = []
+    decisions = []
+
+    for row in rows:
+      session = sessions[row.source_id]
+      source = _source(
+        case_id=case_id,
+        dataset_repository=dataset_repository,
+        dataset_revision=dataset_revision,
+        row=row,
+        session=session,
+      )
+      state_identity = (row.kind, row.state_key) if row.state_key is not None else None
+      previous = active_state.get(state_identity) if state_identity is not None else None
+      if row.state_key is not None:
+        state_key_records += 1
+      if previous is not None:
+        state_key_collisions += 1
+      proposal = Proposal(
+        partition=Partition("case", case_id),
+        kind=row.kind,
+        text=row.text,
+        confidence=1.0,
+        source_refs=(source["ref"],),
+        supersedes=(previous,) if previous is not None else (),
+        expires_days=None,
+      )
+
+      try:
+        evidence, evidence_id = _evidence(row, session=session, source_ref=source["ref"])
+      except EvidenceValidationError as exc:
+        reason = str(exc)
+        evidence_counts["reject"] += 1
+        evidence_reasons[reason] = evidence_reasons.get(reason, 0) + 1
+        counts["reject"] += 1
+        if previous is not None:
+          rejected_updates += 1
+        decisions.append(
+          _evidence_rejection(row=row, source=source, proposal=proposal, reason=reason)
+        )
+        continue
+
+      evidence_counts["accept"] += 1
+      outcome = admit((proposal,), tuple(active.values()), rules=_RULES, now=session.at)[0]
+      decision = _decision_v2(
+        row=row,
+        source=source,
+        evidence=evidence,
+        evidence_id=evidence_id,
+        outcome=outcome,
+        extractor=extractor_identity,
+      )
+      counts[decision["outcome"]] += 1
+      if previous is not None and isinstance(outcome, Reject):
+        rejected_updates += 1
+
+      if isinstance(outcome, Accept | Replace):
+        record_id = decision["record_id"]
+        historical.append(record_id)
+        if isinstance(outcome, Replace):
+          for replaced_id in outcome.replaced_record_ids:
+            active.pop(replaced_id)
+        active[record_id] = ExistingRecord(
+          record_id=record_id,
+          partition=outcome.proposal.partition,
+          kind=outcome.proposal.kind,
+          text=outcome.proposal.text,
+        )
+        if state_identity is not None:
+          active_state[state_identity] = record_id
+      decisions.append(decision)
+
+    historical_records += len(historical)
+    compiled.append(
+      {
+        "case_id": case_id,
+        "cutoff": case.cutoff.isoformat(),
+        "decisions": decisions,
+        "active_record_ids": sorted(active),
+        "historical_record_ids": sorted(historical),
+      }
+    )
+
+  return {
+    "schema": _SCHEMA_V2,
+    "kernel": version("agos-memory"),
+    "benchmark": {"repository": benchmark_repository, "revision": benchmark_revision},
+    "dataset": {"repository": dataset_repository, "revision": dataset_revision},
+    "extractor": extractor_identity,
+    "rules": _rules(),
+    "summary": {
+      "cases": len(compiled),
+      "proposals": sum(counts.values()),
+      "outcomes": counts,
+      "active_records": sum(len(case["active_record_ids"]) for case in compiled),
+      "historical_records": historical_records,
+      "evidence_validation": {
+        "outcomes": evidence_counts,
+        "reasons": dict(sorted(evidence_reasons.items())),
+      },
+      "state_key_records": state_key_records,
+      "replacements": counts["replace"],
+      "state_key_collisions": state_key_collisions,
+      "rejected_updates": rejected_updates,
+    },
+    "cases": compiled,
+  }
+
+
+def _evidence(
+  row: ExtractorRow,
+  *,
+  session: Source,
+  source_ref: str,
+) -> tuple[tuple[EvidenceSpan, ...], str]:
+  spans = []
+  identities: set[tuple[int, int, int]] = set()
+  for draft in row.evidence:
+    if draft.turn_index >= len(session.turns):
+      raise EvidenceValidationError("evidence_turn_missing")
+    turn = session.turns[draft.turn_index]
+    occurrences = turn.content.count(draft.quote)
+    if occurrences == 0:
+      raise EvidenceValidationError("evidence_quote_missing")
+    if occurrences != 1:
+      raise EvidenceValidationError("evidence_quote_ambiguous")
+    start = turn.content.index(draft.quote)
+    end = start + len(draft.quote)
+    identity = (draft.turn_index, start, end)
+    if identity in identities:
+      raise EvidenceValidationError("evidence_span_duplicated")
+    identities.add(identity)
+    spans.append(
+      EvidenceSpan(
+        turn_index=draft.turn_index,
+        start=start,
+        end=end,
+        text_sha256=hashlib.sha256(draft.quote.encode()).hexdigest(),
+        role=turn.role,
+      )
+    )
+  evidence = tuple(spans)
+  evidence_id = "evidence:" + _digest(
+    {
+      "schema": "agos-memory-lab-evidence-v1",
+      "source_ref": source_ref,
+      "spans": [_span(span) for span in evidence],
+    }
+  )
+  return evidence, evidence_id
+
+
+def _evidence_rejection(
+  *,
+  row: ExtractorRow,
+  source: dict[str, str],
+  proposal: Proposal,
+  reason: str,
+) -> dict[str, Any]:
+  return {
+    "proposal_id": row.proposal_id,
+    "ordinal": row.ordinal,
+    "source": source,
+    "proposal": _proposal(proposal),
+    "state_key": row.state_key,
+    "evidence_validation": {"outcome": "reject", "reason": reason},
+    "outcome": "reject",
+    "reason": reason,
+  }
+
+
+def _decision_v2(
+  *,
+  row: ExtractorRow,
+  source: dict[str, str],
+  evidence: tuple[EvidenceSpan, ...],
+  evidence_id: str,
+  outcome: Accept | Reject | Replace,
+  extractor: dict[str, Any],
+) -> dict[str, Any]:
+  value: dict[str, Any] = {
+    "proposal_id": row.proposal_id,
+    "ordinal": row.ordinal,
+    "source": source,
+    "proposal": _proposal(outcome.proposal),
+    "state_key": row.state_key,
+    "evidence_validation": {"outcome": "accept"},
+    "evidence_id": evidence_id,
+    "evidence": [_span(span) for span in evidence],
+  }
+  if isinstance(outcome, Reject):
+    return {**value, "outcome": "reject", "reason": outcome.reason}
+
+  accepted: dict[str, Any] = {
+    **value,
+    "outcome": "replace" if isinstance(outcome, Replace) else "accept",
+    "expires_at": outcome.expires_at.isoformat() if outcome.expires_at is not None else None,
+  }
+  if isinstance(outcome, Replace):
+    accepted["replaced_record_ids"] = list(outcome.replaced_record_ids)
+  record = {key: item for key, item in accepted.items() if key != "proposal_id"}
+  record_id = "memory:" + _digest(
+    {
+      "schema": "agos-memory-lab-record-v2",
+      "extractor": extractor,
+      "decision": record,
+    }
+  )
+  return {**accepted, "record_id": record_id}
+
+
+def _span(span: EvidenceSpan) -> dict[str, Any]:
+  return {
+    "turn_index": span.turn_index,
+    "start": span.start,
+    "end": span.end,
+    "text_sha256": span.text_sha256,
+    "role": span.role,
   }
 
 
@@ -912,7 +1589,11 @@ def _receipt(*, source: dict[str, Any], extractor: Extractor, artifact: dict[str
   artifact_id = _digest(artifact)
   artifact = {**artifact, "artifact_id": artifact_id}
   semantic = {
-    "schema": "agos-memory-lab-memory-compile-v1",
+    "schema": (
+      "agos-memory-lab-memory-compile-v2"
+      if artifact["schema"] == _SCHEMA_V2
+      else "agos-memory-lab-memory-compile-v1"
+    ),
     "inputs": {
       "dataset": {
         "repository": source["repository"],
@@ -948,8 +1629,10 @@ def _load_extractor(path: Path, *, sha256: str) -> Extractor:
     raise MemoryCompileError("extractor_line_empty")
   values = tuple(_json(line) for line in lines)
   header = _header(values[0])
-  rows = tuple(_row(value) for value in values[1:])
+  parse_row = _row_v1 if header["schema"] == _EXTRACTOR_V1 else _row_v2
+  rows = tuple(parse_row(value) for value in values[1:])
   return Extractor(
+    schema=header["schema"],
     name=header["name"],
     revision=header["revision"],
     config_json=_canonical(header["config"]).decode(),
@@ -963,14 +1646,19 @@ def _header(value: Any) -> dict[str, Any]:
   keys = {"type", "schema", "name", "revision", "config"}
   if not isinstance(value, dict) or set(value) != keys:
     raise MemoryCompileError("extractor_header_invalid")
-  if value["type"] != "extractor" or value["schema"] != _EXTRACTOR_SCHEMA:
+  if value["type"] != "extractor" or value["schema"] not in {_EXTRACTOR_V1, _EXTRACTOR_V2}:
     raise MemoryCompileError("extractor_header_invalid")
   name = _text(value["name"], error="extractor_name_invalid")
   revision = _text(value["revision"], error="extractor_revision_invalid")
   if not isinstance(value["config"], dict):
     raise MemoryCompileError("extractor_config_invalid")
   _canonical(value["config"])
-  return {"name": name, "revision": revision, "config": value["config"]}
+  return {
+    "schema": value["schema"],
+    "name": name,
+    "revision": revision,
+    "config": value["config"],
+  }
 
 
 def _availability(config: dict[str, Any]) -> str:
@@ -980,7 +1668,7 @@ def _availability(config: dict[str, Any]) -> str:
   return value
 
 
-def _row(value: Any) -> ExtractorRow:
+def _row_v1(value: Any) -> ExtractorRow:
   keys = {
     "type",
     "case_id",
@@ -1028,6 +1716,65 @@ def _row(value: Any) -> ExtractorRow:
     confidence=float(confidence),
     supersedes=normalized_supersedes,
     expires_days=expires_days,
+  )
+
+
+def _row_v2(value: Any) -> ExtractorRow:
+  keys = {
+    "type",
+    "case_id",
+    "source_id",
+    "session_date",
+    "source_digest",
+    "ordinal",
+    "proposal_id",
+    "kind",
+    "text",
+    "evidence",
+    "state_key",
+  }
+  if not isinstance(value, dict) or set(value) != keys or value["type"] != "proposal":
+    raise MemoryCompileError("extractor_row_invalid")
+  ordinal = value["ordinal"]
+  if not isinstance(ordinal, int) or isinstance(ordinal, bool) or ordinal < 1:
+    raise MemoryCompileError("extractor_ordinal_invalid")
+  evidence = value["evidence"]
+  if not isinstance(evidence, list) or not 1 <= len(evidence) <= 4:
+    raise MemoryCompileError("extractor_evidence_invalid")
+  drafts = []
+  for item in evidence:
+    if not isinstance(item, dict) or set(item) != {"turn_index", "quote"}:
+      raise MemoryCompileError("extractor_evidence_invalid")
+    turn_index = item["turn_index"]
+    if not isinstance(turn_index, int) or isinstance(turn_index, bool) or turn_index < 0:
+      raise MemoryCompileError("extractor_evidence_invalid")
+    quote = _string(item["quote"], error="extractor_evidence_invalid")
+    if not quote.strip():
+      raise MemoryCompileError("extractor_evidence_invalid")
+    drafts.append(EvidenceDraft(turn_index=turn_index, quote=quote))
+  state_key = value["state_key"]
+  if state_key is not None:
+    state_key = _text(state_key, error="extractor_state_key_invalid")
+  kind = _text(value["kind"], error="extractor_kind_invalid")
+  if kind not in _KINDS:
+    raise MemoryCompileError("extractor_kind_invalid")
+  text = _text(value["text"], error="extractor_text_invalid")
+  if text != " ".join(text.split()):
+    raise MemoryCompileError("extractor_text_invalid")
+  return ExtractorRow(
+    case_id=_text(value["case_id"], error="extractor_case_id_invalid"),
+    source_id=_text(value["source_id"], error="extractor_source_id_invalid"),
+    session_date=_text(value["session_date"], error="extractor_session_date_invalid"),
+    source_digest=_sha256(value["source_digest"], error="extractor_source_digest_invalid", prefix=True),
+    ordinal=ordinal,
+    proposal_id=_text(value["proposal_id"], error="extractor_proposal_id_invalid"),
+    kind=kind,
+    text=text,
+    confidence=1.0,
+    supersedes=(),
+    expires_days=None,
+    evidence=tuple(drafts),
+    state_key=state_key,
   )
 
 
