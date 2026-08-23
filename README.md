@@ -45,6 +45,10 @@ pinned sessions -----------------------------> raw retrieval
                                                    |
                           BM25 or local Qdrant routes
                                                    v
+                      immutable ranking artifact
+                                                   |
+                         explicit retrieval depth
+                                                   v
                    agos_memory.select() -> bounded context
                               memory path -> exact support() reopen
                                                    v
@@ -78,15 +82,35 @@ alongside context size, calls, tokens, dollars, latency, omissions, and exact
 source-support failures. A memory lane succeeds only when it improves the whole
 tradeoff against the matching raw lane.
 
-Fetch and verify LongMemEval-S, then run the credential-free BM25 baseline:
+Fetch and verify LongMemEval-S, freeze the credential-free BM25 ranking, then
+replay its exact hash through selection:
 
 ```bash
 uv run python longmem.py fetch --dataset s
-uv run python longmem.py run \
+uv run python longmem.py rank \
   --dataset s \
   --retriever lexical \
+  --candidates 100 \
+  --out runs/lexical-ranking.json
+
+uv run python longmem.py select \
+  --dataset s \
+  --ranking runs/lexical-ranking.json \
+  --ranking-sha256 RANKING_SHA256 \
+  --depth 100 \
+  --chars 2400 \
+  --out runs/lexical-selection.json \
   --contexts runs/lexical-contexts.jsonl
 ```
+
+`rank` emits ordered candidate IDs and route attribution without questions,
+gold labels, or selected text. `select` requires the exact ranking file hash,
+reopens canonical source values, records every candidate beyond `--depth` as a
+`retrieval_depth` omission, and applies the character budget. Repeat `select`
+with different depths or character budgets; do not rebuild the ranking.
+The harness projects ranks deeper than the kernel's bounded route type through
+deterministic 100-route pages. With `--lexical-weight 0`, page priority plus the
+local route rank preserves the frozen global order without a kernel change.
 
 Segment A uses a checked-in, source-bound 30-case manifest for cheap protocol
 qualification. It contains five cases from each of the six question types and
@@ -98,10 +122,21 @@ uv run python case_manifest.py verify \
   --dataset s \
   --manifest manifests/longmemeval-s-balanced-30-v1.json
 
-uv run python longmem.py run \
+uv run python longmem.py rank \
   --dataset s \
   --manifest manifests/longmemeval-s-balanced-30-v1.json \
   --retriever lexical \
+  --candidates 100 \
+  --out runs/segment-a-lexical-ranking.json
+
+uv run python longmem.py select \
+  --dataset s \
+  --manifest manifests/longmemeval-s-balanced-30-v1.json \
+  --ranking runs/segment-a-lexical-ranking.json \
+  --ranking-sha256 RANKING_SHA256 \
+  --depth 100 \
+  --chars 2400 \
+  --out runs/segment-a-lexical-selection.json \
   --contexts runs/segment-a-lexical-contexts.jsonl
 ```
 
@@ -119,22 +154,26 @@ Run dense retrieval, or fuse it with the official BM25 baseline, through an
 in-memory Qdrant collection:
 
 ```bash
-uv run --script longmem.py run \
+uv run --script longmem.py rank \
   --dataset s \
   --retriever qdrant-hybrid \
-  --limit 5
+  --limit 5 \
+  --candidates 100 \
+  --out runs/dense-hybrid-ranking.json
 ```
 
 Add one current episodic candidate to an extracted-memory treatment:
 
 ```bash
-uv run --script longmem.py run \
+uv run --script longmem.py rank \
   --dataset s \
   --source memories \
   --artifact runs/memory.json \
   --artifact-sha256 SHA256 \
   --retriever qdrant-dense \
-  --episodes 1
+  --episodes 1 \
+  --candidates 1000 \
+  --out runs/memory-dense-ranking.json
 ```
 
 The script-scoped dependencies keep Qdrant out of the lab and kernel runtime.
@@ -335,7 +374,7 @@ The zero-call verbatim control retrieves bounded, role-prefixed source chunks
 while retaining the original session identity for recall:
 
 ```bash
-uv run python longmem.py run \
+uv run python longmem.py rank \
   --file runs/inputs/CUSTOM.json \
   --sha256 DATASET_SHA256 \
   --revision DATASET_REVISION \
@@ -343,8 +382,19 @@ uv run python longmem.py run \
   --chunk-chars 300 \
   --retriever lexical \
   --candidates 100 \
-  --top-k 100 \
+  --out runs/chunks-300-ranking.json
+
+uv run python longmem.py select \
+  --file runs/inputs/CUSTOM.json \
+  --sha256 DATASET_SHA256 \
+  --revision DATASET_REVISION \
+  --source chunks \
+  --chunk-chars 300 \
+  --ranking runs/chunks-300-ranking.json \
+  --ranking-sha256 RANKING_SHA256 \
+  --depth 100 \
   --chars 2400 \
+  --out runs/chunks-300-2400.json \
   --contexts runs/chunks-300-2400-contexts.jsonl
 ```
 
@@ -579,11 +629,11 @@ pure compiler does not receive benchmark questions, answers, answer-session
 IDs, or abstention labels. Retention, retrieval, reader calls, and judging
 remain separate stages.
 
-The compiler prints the artifact file SHA-256. Use that exact value to run the
-memory path:
+The compiler prints the artifact file SHA-256. Use that exact value to freeze
+the memory ranking, then replay the ranking's printed file hash:
 
 ```bash
-uv run python longmem.py run \
+uv run python longmem.py rank \
   --file tests/fixture.json \
   --sha256 9df07a9961774981e0ed9a0685f02f284063cf8155a3cec18b55c18f0eb67876 \
   --revision fixture-v1 \
@@ -591,6 +641,21 @@ uv run python longmem.py run \
   --artifact runs/fixture-memory.json \
   --artifact-sha256 ARTIFACT_SHA256 \
   --retriever lexical \
+  --candidates 100 \
+  --out runs/fixture-memory-ranking.json
+
+uv run python longmem.py select \
+  --file tests/fixture.json \
+  --sha256 9df07a9961774981e0ed9a0685f02f284063cf8155a3cec18b55c18f0eb67876 \
+  --revision fixture-v1 \
+  --source memories \
+  --artifact runs/fixture-memory.json \
+  --artifact-sha256 ARTIFACT_SHA256 \
+  --ranking runs/fixture-memory-ranking.json \
+  --ranking-sha256 RANKING_SHA256 \
+  --depth 100 \
+  --chars 2400 \
+  --out runs/fixture-memory-selection.json \
   --contexts runs/fixture-memory-contexts.jsonl
 ```
 

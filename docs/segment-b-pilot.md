@@ -480,11 +480,11 @@ contract.
 E5 and E1 are two views of one sweep: E5 finds the budget, E1 partitions the
 cases at it. Run them together.
 
-**Procedure.** Sweep `--chars` downward with `--top-k 100` and `--candidates 100`,
-exactly as the Gate 4 follow-up did, and record answer-evidence coverage at each
-point down to 2,400. Every omission's `reason` field is inspected; anything other
-than `char_budget` is a bug, not a result. Then apply E1's literal-operand check
-at 2,400 specifically.
+**Procedure.** Freeze one ranking with `longmem.py rank --candidates 100`, then
+replay it with `longmem.py select --depth 100` while sweeping `--chars` downward,
+and record answer-evidence coverage at each point down to 2,400. Every omission's
+`reason` field is inspected; anything other than `char_budget` is a bug, not a
+result. Then apply E1's literal-operand check at 2,400 specifically.
 
 Also verify the tokenisation assumption directly: extracted memory text is denser
 than session dialogue and may tokenise worse than the 4.43 characters-per-token
@@ -535,7 +535,8 @@ next representation gate are recorded in `segment-b-artifact-decision.md`.
    tree renormalised to LF. Suite 134 passed, `ruff check` clean, `smoke.py`
    exit 0. Gate 1 verifies the manifest at `sha256:3806648c…`; Gate 2's plan
    emits `fits_cost_cap: true` at a reserved `$0.00039345`, credential-free.
-   `longmem.py run --manifest` is now available, which E0 and E5 both need.
+   `longmem.py rank --manifest` and `longmem.py select --manifest` are now
+   available, which E0 and E5 both need.
 1. **Free, but externally blocked.** E0 — request the memory artifact and the
    coverage answer. Nothing downstream starts without the artifact, and this
    endpoint cannot substitute for it.

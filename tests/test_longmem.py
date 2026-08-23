@@ -5,6 +5,7 @@ import sys
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 
@@ -56,10 +57,9 @@ def test_lexical_run_emits_a_verified_governed_receipt(tmp_path: Path) -> None:
   assert receipt["summary"]["selection"]["mean_selected_items"] == 1.66666667
   assert receipt["summary"]["selection"]["mean_distinct_sessions"] == 1.66666667
   assert receipt["cases"][0]["retrieved_session_ids"][0] == "answer-1"
-  assert receipt["cases"][0]["retrieved_occurrence_ids"] == [
-    "2:answer-1",
-    "1:noise-1",
-    "0:noise-1",
+  assert receipt["cases"][0]["retrieved_occurrence_ids"] == ["2:answer-1", "1:noise-1"]
+  assert receipt["cases"][0]["depth_omissions"] == [
+    {"source_id": "0:noise-1", "rank": 3, "reason": "retrieval_depth"}
   ]
   assert receipt["cases"][0]["selected_session_ids"][0] == "answer-1"
   assert context["question_id"] == "degree"
@@ -73,6 +73,195 @@ def test_lexical_run_emits_a_verified_governed_receipt(tmp_path: Path) -> None:
   assert receipt_hash == hashlib.sha256(
     json.dumps(receipt, separators=(",", ":"), sort_keys=True).encode()
   ).hexdigest()
+
+
+def test_ranking_artifact_is_gold_free_routed_and_deterministic(tmp_path: Path) -> None:
+  rankings = []
+  for index in range(2):
+    out = tmp_path / f"ranking-{index}.json"
+    _command(
+      "rank",
+      "--file",
+      str(FIXTURE),
+      "--sha256",
+      FIXTURE_SHA256,
+      "--revision",
+      "fixture-v1",
+      "--retriever",
+      "lexical",
+      "--candidates",
+      "3",
+      "--out",
+      str(out),
+    )
+    value = json.loads(out.read_text())
+    semantic = {
+      key: value[key]
+      for key in ("schema", "benchmark", "dataset", "config", "cases")
+    }
+    assert value["ranking_id"] == longmem._digest(semantic)
+    assert value["cases"][0]["candidates"][0]["route"] == {
+      "lane": "lexical",
+      "rank": 1,
+      "signal": "lexical",
+    }
+    assert not {"question", "answer_session_ids", "context"} & _keys(value)
+    value.pop("measurements")
+    value.pop("receipt_sha256")
+    rankings.append(value)
+
+  assert rankings[0] == rankings[1]
+
+
+def test_replay_matches_the_pre_split_lexical_operating_point(tmp_path: Path) -> None:
+  out = tmp_path / "selection.json"
+
+  _run(
+    "run",
+    "--file",
+    str(FIXTURE),
+    "--sha256",
+    FIXTURE_SHA256,
+    "--revision",
+    "fixture-v1",
+    "--retriever",
+    "lexical",
+    "--candidates",
+    "3",
+    "--top-k",
+    "2",
+    "--out",
+    str(out),
+  )
+
+  cases = {
+    case["question_id"]: (
+      case["selected_occurrence_ids"],
+      case["kernel"]["content_sha256"],
+    )
+    for case in json.loads(out.read_text())["cases"]
+  }
+  assert cases == {
+    "degree": (
+      ["2:answer-1", "1:noise-1"],
+      "afae152793b255fab0267fc840893bda600214a45e922ac5929e5d778519683a",
+    ),
+    "update": (
+      ["0:old-color", "1:new-color"],
+      "9a9a9401d82f45809c4dc6db1a61f0ee21cad3a0a3191a89ca93d0feecfdb34f",
+    ),
+    "missing_abs": (
+      ["0:noise-3"],
+      "35d1b1af2c3c41c61bfbffa7579e0ce6fb0ec6feccec57f8298c4f563f8f23ba",
+    ),
+  }
+
+
+def test_selection_fails_closed_on_ranking_hash_dataset_manifest_and_retriever_drift(
+  tmp_path: Path,
+) -> None:
+  ranking = tmp_path / "ranking.json"
+  common = (
+    "--file",
+    str(FIXTURE),
+    "--sha256",
+    FIXTURE_SHA256,
+    "--revision",
+    "fixture-v1",
+  )
+  _command("rank", *common, "--out", str(ranking))
+  ranking_sha256 = hashlib.sha256(ranking.read_bytes()).hexdigest()
+
+  wrong_hash = _command(
+    "select",
+    *common,
+    "--ranking",
+    str(ranking),
+    "--ranking-sha256",
+    "0" * 64,
+    "--depth",
+    "2",
+    "--out",
+    str(tmp_path / "wrong-hash.json"),
+    check=False,
+  )
+  wrong_dataset = _command(
+    "select",
+    *common[:-1],
+    "fixture-v2",
+    "--ranking",
+    str(ranking),
+    "--ranking-sha256",
+    ranking_sha256,
+    "--depth",
+    "2",
+    "--out",
+    str(tmp_path / "wrong-dataset.json"),
+    check=False,
+  )
+  manifest = tmp_path / "manifest.json"
+  source = {
+    "repository": "custom",
+    "revision": "fixture-v1",
+    "path": FIXTURE,
+    "sha256": FIXTURE_SHA256,
+    "size": FIXTURE.stat().st_size,
+  }
+  manifest.write_text(
+    json.dumps(
+      case_manifest.build(
+        longmem._load(FIXTURE),
+        benchmark={
+          "repository": longmem._BENCHMARK_REPOSITORY,
+          "revision": longmem._BENCHMARK_REVISION,
+        },
+        dataset=source,
+        revision="fixture-sample-v1",
+        seed="fixture-seed-v1",
+        cases_per_type=1,
+        abstention_per_type=0,
+      ),
+      sort_keys=True,
+    )
+    + "\n"
+  )
+  wrong_manifest = _command(
+    "select",
+    *common,
+    "--manifest",
+    str(manifest),
+    "--ranking",
+    str(ranking),
+    "--ranking-sha256",
+    ranking_sha256,
+    "--depth",
+    "2",
+    "--out",
+    str(tmp_path / "wrong-manifest.json"),
+    check=False,
+  )
+  drifted = json.loads(ranking.read_text())
+  drifted["config"]["retriever_identity"]["text"] = "assistant turns"
+  _resign_ranking(drifted)
+  ranking.write_text(json.dumps(drifted, indent=2, sort_keys=True) + "\n")
+  wrong_retriever = _command(
+    "select",
+    *common,
+    "--ranking",
+    str(ranking),
+    "--ranking-sha256",
+    hashlib.sha256(ranking.read_bytes()).hexdigest(),
+    "--depth",
+    "2",
+    "--out",
+    str(tmp_path / "wrong-retriever.json"),
+    check=False,
+  )
+
+  assert wrong_hash.stderr.strip() == "ranking_sha256_mismatch"
+  assert wrong_dataset.stderr.strip() == "ranking_dataset_mismatch"
+  assert wrong_manifest.stderr.strip() == "ranking_scope_mismatch"
+  assert wrong_retriever.stderr.strip() == "ranking_retriever_identity_mismatch"
 
 
 def test_memory_run_reopens_source_linked_records_before_context(tmp_path: Path) -> None:
@@ -342,6 +531,59 @@ def test_memory_source_requires_an_exact_matching_artifact(tmp_path: Path) -> No
   assert wrong_revision.stderr.strip() == "memory_artifact_dataset_mismatch"
 
 
+def test_selection_rejects_a_different_valid_memory_artifact(tmp_path: Path) -> None:
+  first = tmp_path / "first"
+  second = tmp_path / "second"
+  second.mkdir()
+  artifact, artifact_sha256 = _artifact(first)
+  rows = [json.loads(line) for line in EXTRACTOR.read_text().splitlines()]
+  rows[0]["revision"] = "2"
+  extractor = second / "extractor.jsonl"
+  extractor.write_text("".join(f"{json.dumps(row, sort_keys=True)}\n" for row in rows))
+  other, other_sha256 = _artifact(second, extractor=extractor)
+  ranking = tmp_path / "ranking.json"
+  source = (
+    "--file",
+    str(FIXTURE),
+    "--sha256",
+    FIXTURE_SHA256,
+    "--revision",
+    "fixture-v1",
+    "--source",
+    "memories",
+  )
+  _command(
+    "rank",
+    *source,
+    "--artifact",
+    str(artifact),
+    "--artifact-sha256",
+    artifact_sha256,
+    "--out",
+    str(ranking),
+  )
+
+  completed = _command(
+    "select",
+    *source,
+    "--artifact",
+    str(other),
+    "--artifact-sha256",
+    other_sha256,
+    "--ranking",
+    str(ranking),
+    "--ranking-sha256",
+    hashlib.sha256(ranking.read_bytes()).hexdigest(),
+    "--depth",
+    "2",
+    "--out",
+    str(tmp_path / "selection.json"),
+    check=False,
+  )
+
+  assert completed.stderr.strip() == "ranking_scope_mismatch"
+
+
 def test_memory_support_omits_source_drift_and_records_the_failure(tmp_path: Path) -> None:
   artifact_path, artifact_sha256 = _artifact(tmp_path)
   cases = longmem._load(FIXTURE)
@@ -501,7 +743,7 @@ def test_custom_dataset_requires_exact_identity(tmp_path: Path) -> None:
   assert completed.stderr.strip() == "dataset_sha256_mismatch"
 
 
-def test_candidate_limit_cannot_exceed_the_kernel_route_bound(tmp_path: Path) -> None:
+def test_candidate_limit_can_exceed_the_old_kernel_route_bound(tmp_path: Path) -> None:
   completed = _run(
     "run",
     "--file",
@@ -517,8 +759,39 @@ def test_candidate_limit_cannot_exceed_the_kernel_route_bound(tmp_path: Path) ->
     check=False,
   )
 
-  assert completed.returncode != 0
-  assert completed.stderr.strip() == "candidate_limit_invalid"
+  ranking = json.loads((tmp_path / "no-ranking.json").read_text())
+
+  assert completed.returncode == 0
+  assert ranking["config"]["candidates"] == 101
+
+
+def test_replay_preserves_more_than_one_hundred_upstream_routes() -> None:
+  case = longmem._load(FIXTURE)[0]
+  entries = tuple(
+    longmem.Entry(
+      source_id=f"route-{index}",
+      benchmark_id=f"session-{index}",
+      text=f"retrieval value {index}",
+      at=case.asked_at,
+      content=f"user: source value {index}",
+      revision="fixture-v1",
+    )
+    for index in range(101)
+  )
+  hits = tuple(longmem.Hit(entry.source_id) for entry in entries)
+
+  governed = longmem._govern(
+    case,
+    hits,
+    entries=entries,
+    retriever="lexical",
+    top_k=101,
+    chars=1_000_000,
+    lexical_weight=0,
+  )
+
+  assert governed["selected_occurrence_ids"] == tuple(entry.source_id for entry in entries)
+  assert governed["receipt"]["outcomes"][-1]["candidate_rank"] == 101
 
 
 def test_full_turn_dense_indexing_is_explicit_and_dense_only(tmp_path: Path) -> None:
@@ -618,7 +891,7 @@ def test_chunk_size_is_explicit_and_chunk_only(tmp_path: Path) -> None:
   assert too_small.stderr.strip() == "chunk_chars_invalid"
 
 
-def test_episode_candidates_require_a_memory_run_and_fit_the_selection_bound(
+def test_episode_candidates_require_a_memory_run_and_nonnegative_bound(
   tmp_path: Path,
 ) -> None:
   base = (
@@ -634,10 +907,10 @@ def test_episode_candidates_require_a_memory_run_and_fit_the_selection_bound(
   )
 
   without_memory = _run(*base, "--episodes", "1", check=False)
-  over_selection_bound = _run(*base, "--episodes", "11", check=False)
+  negative = _run(*base, "--episodes", "-1", check=False)
 
   assert without_memory.stderr.strip() == "episode_candidates_require_memories"
-  assert over_selection_bound.stderr.strip() == "episode_candidate_limit_invalid"
+  assert negative.stderr.strip() == "episode_candidate_limit_invalid"
 
 
 def test_identical_inputs_have_one_semantic_run_identity(tmp_path: Path) -> None:
@@ -664,6 +937,9 @@ def test_identical_inputs_have_one_semantic_run_identity(tmp_path: Path) -> None
     receipt = json.loads(out.read_text())
     receipt.pop("measurements")
     receipt.pop("receipt_sha256")
+    receipt["config"]["ranking"] = {
+      "ranking_id": receipt["config"]["ranking"]["ranking_id"]
+    }
     receipts.append(receipt)
 
   assert reports[0]["run_id"] == reports[1]["run_id"]
@@ -752,10 +1028,10 @@ def test_dense_batch_is_positive_bounded_and_qdrant_only(
   arguments: tuple[str, ...],
   error: str,
 ) -> None:
-  args = longmem._parser().parse_args(("run", *arguments))
+  args = longmem._parser().parse_args(("rank", *arguments, "--out", "ranking.json"))
 
   with pytest.raises(longmem.LongMemError, match=f"^{error}$"):
-    longmem._validate_run(args)
+    longmem._validate_rank(args)
 
 
 def test_mixed_qdrant_reuses_one_embedder(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -791,35 +1067,52 @@ def test_mixed_qdrant_reuses_one_embedder(tmp_path: Path, monkeypatch: pytest.Mo
       closed.append(self)
 
   monkeypatch.setattr(longmem, "_Qdrant", FakeQdrant)
-  args = longmem._parser().parse_args(
+  ranking = tmp_path / "mixed-ranking.json"
+  common = [
+    "--file",
+    str(FIXTURE),
+    "--sha256",
+    FIXTURE_SHA256,
+    "--revision",
+    "fixture-v1",
+    "--source",
+    "memories",
+    "--artifact",
+    str(artifact),
+    "--artifact-sha256",
+    artifact_sha256,
+  ]
+  rank = longmem._parser().parse_args(
     [
-      "run",
-      "--file",
-      str(FIXTURE),
-      "--sha256",
-      FIXTURE_SHA256,
-      "--revision",
-      "fixture-v1",
-      "--source",
-      "memories",
-      "--artifact",
-      str(artifact),
-      "--artifact-sha256",
-      artifact_sha256,
+      "rank",
+      *common,
       "--retriever",
       "qdrant-dense",
       "--candidates",
       "3",
-      "--top-k",
-      "2",
       "--episodes",
       "1",
+      "--out",
+      str(ranking),
+    ]
+  )
+  longmem._rank(rank)
+  select = longmem._parser().parse_args(
+    [
+      "select",
+      *common,
+      "--ranking",
+      str(ranking),
+      "--ranking-sha256",
+      hashlib.sha256(ranking.read_bytes()).hexdigest(),
+      "--depth",
+      "2",
       "--out",
       str(tmp_path / "mixed.json"),
     ]
   )
 
-  longmem._run(args)
+  longmem._select(select)
   receipt = json.loads((tmp_path / "mixed.json").read_text())
 
   assert len(embedders) == 2
@@ -828,6 +1121,84 @@ def test_mixed_qdrant_reuses_one_embedder(tmp_path: Path, monkeypatch: pytest.Mo
   assert receipt["config"]["retriever_identity"]["memories"]["index_batch_size"] == 32
   assert receipt["config"]["retriever_identity"]["episodes"]["index_batch_size"] == 32
   assert len(closed) == 2
+
+
+def test_dense_ranking_replays_two_budgets_without_reembedding(
+  tmp_path: Path,
+  monkeypatch: pytest.MonkeyPatch,
+) -> None:
+  initialized = []
+
+  class FakeQdrant:
+    def __init__(self, *_args, **_options) -> None:
+      self.embedder = object()
+      self.identity = {"algorithm": "fake-dense"}
+      initialized.append(self)
+
+    def retrieve(self, _case, entries, *, limit):
+      return tuple(longmem.Hit(entry.source_id) for entry in entries[:limit])
+
+    def close(self) -> None:
+      pass
+
+  monkeypatch.setattr(longmem, "_Qdrant", FakeQdrant)
+  ranking = tmp_path / "dense-ranking.json"
+  common = [
+    "--file",
+    str(FIXTURE),
+    "--sha256",
+    FIXTURE_SHA256,
+    "--revision",
+    "fixture-v1",
+    "--limit",
+    "1",
+  ]
+  rank = longmem._parser().parse_args(
+    [
+      "rank",
+      *common,
+      "--retriever",
+      "qdrant-dense",
+      "--candidates",
+      "3",
+      "--out",
+      str(ranking),
+    ]
+  )
+  longmem._rank(rank)
+  ranking_sha256 = hashlib.sha256(ranking.read_bytes()).hexdigest()
+  ranking_id = json.loads(ranking.read_text())["ranking_id"]
+  monkeypatch.setattr(
+    longmem,
+    "_Qdrant",
+    lambda *_args, **_kwargs: pytest.fail("selection_reembedded_ranking"),
+  )
+
+  for chars in (100, 10_000):
+    out = tmp_path / f"selection-{chars}.json"
+    replay = longmem._parser().parse_args(
+      [
+        "select",
+        *common,
+        "--ranking",
+        str(ranking),
+        "--ranking-sha256",
+        ranking_sha256,
+        "--depth",
+        "3",
+        "--chars",
+        str(chars),
+        "--out",
+        str(out),
+      ]
+    )
+    longmem._select(replay)
+    receipt = json.loads(out.read_text())
+    assert receipt["config"]["ranking"]["ranking_id"] == ranking_id
+    assert receipt["measurements"]["index_seconds"] == 0.0
+    assert receipt["measurements"]["query_seconds"] == 0.0
+
+  assert len(initialized) == 1
 
 
 def test_qdrant_index_uses_and_identifies_one_explicit_batch(
@@ -935,11 +1306,11 @@ def test_hybrid_fusion_is_bounded_and_deterministic() -> None:
     third.source_id,
   )
   assert fused[0].paths == (
-    longmem.SelectionPath(lane="dense", rank=2, signal="retrieved"),
-    longmem.SelectionPath(lane="lexical", rank=1, signal="retrieved"),
+    longmem.RankedPath(lane="dense", rank=2, signal="retrieved"),
+    longmem.RankedPath(lane="lexical", rank=1, signal="retrieved"),
   )
   assert fused[2].paths == (
-    longmem.SelectionPath(lane="lexical", rank=2, signal="retrieved"),
+    longmem.RankedPath(lane="lexical", rank=2, signal="retrieved"),
   )
 
 
@@ -948,8 +1319,8 @@ def test_hybrid_component_paths_survive_governed_selection() -> None:
   hit = longmem.Hit(
     case.sessions[0].source_id,
     (
-      longmem.SelectionPath(lane="qdrant-dense", rank=3, signal="retrieved"),
-      longmem.SelectionPath(lane="lexical", rank=1, signal="retrieved"),
+      longmem.RankedPath(lane="qdrant-dense", rank=3, signal="retrieved"),
+      longmem.RankedPath(lane="lexical", rank=1, signal="retrieved"),
     ),
   )
 
@@ -1029,7 +1400,102 @@ def _artifact(tmp_path: Path, *, extractor: Path = EXTRACTOR) -> tuple[Path, str
   return path, hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def _keys(value: Any) -> set[str]:
+  if isinstance(value, dict):
+    return set(value) | {key for item in value.values() for key in _keys(item)}
+  if isinstance(value, list):
+    return {key for item in value for key in _keys(item)}
+  return set()
+
+
+def _resign_ranking(value: dict[str, Any]) -> None:
+  semantic = {
+    key: value[key]
+    for key in ("schema", "benchmark", "dataset", "config", "cases")
+  }
+  value["ranking_id"] = longmem._digest(semantic)
+  value["receipt_sha256"] = longmem._digest(
+    {key: item for key, item in value.items() if key != "receipt_sha256"}
+  )
+
+
 def _run(*args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
+  assert args[0] == "run"
+  common_names = {
+    "--dataset",
+    "--file",
+    "--sha256",
+    "--revision",
+    "--data",
+    "--manifest",
+    "--source",
+    "--chunk-chars",
+    "--artifact",
+    "--artifact-sha256",
+    "--offset",
+    "--limit",
+  }
+  rank_names = {
+    "--retriever",
+    "--candidates",
+    "--episodes",
+    "--model",
+    "--dense-batch",
+    "--cache",
+  }
+  select_names = {"--chars", "--lexical-weight", "--out", "--contexts"}
+  common = []
+  rank = []
+  select = []
+  depth = "10"
+  index = 1
+  while index < len(args):
+    name = args[index]
+    if name == "--dense-full-turns":
+      rank.append(name)
+      index += 1
+      continue
+    if index + 1 >= len(args):
+      raise AssertionError(f"test_argument_value_missing:{name}")
+    value = args[index + 1]
+    if name in common_names:
+      common.extend((name, value))
+    elif name in rank_names:
+      rank.extend((name, value))
+    elif name in select_names:
+      select.extend((name, value))
+    elif name == "--top-k":
+      depth = value
+    else:
+      raise AssertionError(f"test_argument_unknown:{name}")
+    index += 2
+  out = Path(select[select.index("--out") + 1])
+  ranking = out.with_name(f"{out.stem}-ranking.json")
+  acquired = _command(
+    "rank",
+    *common,
+    *rank,
+    "--out",
+    str(ranking),
+    check=check,
+  )
+  if acquired.returncode != 0:
+    return acquired
+  return _command(
+    "select",
+    *common,
+    "--ranking",
+    str(ranking),
+    "--ranking-sha256",
+    hashlib.sha256(ranking.read_bytes()).hexdigest(),
+    "--depth",
+    depth,
+    *select,
+    check=check,
+  )
+
+
+def _command(*args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
   return subprocess.run(
     [sys.executable, "longmem.py", *args],
     cwd=ROOT,

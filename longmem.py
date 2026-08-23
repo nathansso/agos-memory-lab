@@ -67,6 +67,9 @@ _DATASETS = {
 _CUTS = (1, 3, 5, 10, 50)
 _DEFAULT_DENSE_BATCH = 32
 _MAX_DENSE_BATCH = 256
+_MAX_ROUTE_RANK = 100
+_RANKING_SCHEMA = "agos-memory-lab-longmem-ranking-v1"
+_SELECTION_SCHEMA = "agos-memory-lab-longmem-v2"
 _Retriever = Literal["none", "recent", "full", "lexical", "oracle", "qdrant-dense", "qdrant-hybrid"]
 _Source = Literal["sessions", "chunks", "memories"]
 
@@ -100,9 +103,17 @@ class Case:
 
 
 @dataclass(frozen=True, slots=True)
+class RankedPath:
+  lane: str
+  rank: int
+  signal: str
+  relation: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
 class Hit:
   source_id: str
-  paths: tuple[SelectionPath, ...] = ()
+  paths: tuple[RankedPath, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -127,6 +138,18 @@ class Memory:
   session: Session
 
 
+@dataclass(frozen=True, slots=True)
+class Corpus:
+  source: dict[str, Any]
+  artifact: memory.Artifact | None
+  cases: tuple[Case, ...]
+  selection: dict[str, Any] | None
+  memories: dict[str, tuple[Memory, ...]]
+  entries: dict[str, tuple[Entry, ...]]
+  dense_entries: dict[str, tuple[Entry, ...]]
+  episode_entries: dict[str, tuple[Entry, ...]]
+
+
 class LongMemError(Exception):
   pass
 
@@ -137,8 +160,10 @@ def main() -> None:
   try:
     if args.command == "fetch":
       _fetch(args)
-    elif args.command == "run":
-      _run(args)
+    elif args.command == "rank":
+      _rank(args)
+    elif args.command == "select":
+      _select(args)
     else:
       parser.error("command_required")
   except LongMemError as exc:
@@ -153,50 +178,65 @@ def _parser() -> argparse.ArgumentParser:
   fetch.add_argument("--dataset", choices=tuple(_DATASETS), default="s")
   fetch.add_argument("--data", type=Path, default=Path("data"))
 
-  run = commands.add_parser("run", help="Run retrieval and governed selection.")
-  source = run.add_mutually_exclusive_group()
-  source.add_argument("--dataset", choices=tuple(_DATASETS), help="Pinned corpus; defaults to s.")
-  source.add_argument("--file", type=Path, help="Custom LongMemEval-shaped JSON file.")
-  run.add_argument("--sha256", help="Required SHA-256 for --file.")
-  run.add_argument("--revision", help="Required immutable identity for --file.")
-  run.add_argument("--data", type=Path, default=Path("data"))
-  run.add_argument("--manifest", type=Path, help="Frozen case manifest applied before offset and limit.")
-  run.add_argument("--source", choices=_Source.__args__, default="sessions")
-  run.add_argument(
-    "--chunk-chars",
+  rank = commands.add_parser("rank", help="Acquire one immutable candidate ranking.")
+  _add_corpus_arguments(rank)
+  rank.add_argument("--retriever", choices=_Retriever.__args__, default="lexical")
+  rank.add_argument(
+    "--candidates",
     type=int,
-    help="Maximum role-prefixed source characters per chunk; required for chunks.",
+    default=100,
+    help="Maximum ranked candidates per case; 0 means every available candidate.",
   )
-  run.add_argument("--artifact", type=Path, help="Required source-linked artifact for memories.")
-  run.add_argument("--artifact-sha256", help="Required artifact SHA-256 for memories.")
-  run.add_argument("--retriever", choices=_Retriever.__args__, default="lexical")
-  run.add_argument("--offset", type=int, default=0, help="First corpus case; defaults to 0.")
-  run.add_argument("--limit", type=int, default=0, help="Number of cases; 0 means all.")
-  run.add_argument("--candidates", type=int, default=50, help="Raw candidates per case; maximum 100.")
-  run.add_argument("--top-k", type=int, default=10, help="Maximum kernel-selected sessions.")
-  run.add_argument(
+  rank.add_argument(
     "--episodes",
     type=int,
     default=0,
     help="Current raw-session candidates per memory case; defaults to 0.",
   )
-  run.add_argument("--chars", type=int, default=180_000, help="Maximum kernel context characters.")
-  run.add_argument("--lexical-weight", type=int, default=0, help="Kernel lexical reranking weight.")
-  run.add_argument("--model", default="BAAI/bge-small-en-v1.5", help="FastEmbed dense model.")
-  run.add_argument(
+  rank.add_argument("--model", default="BAAI/bge-small-en-v1.5", help="FastEmbed dense model.")
+  rank.add_argument(
     "--dense-batch",
     type=int,
     help=f"Qdrant index batch size; 1-{_MAX_DENSE_BATCH}, defaults to {_DEFAULT_DENSE_BATCH}.",
   )
-  run.add_argument(
+  rank.add_argument(
     "--dense-full-turns",
     action="store_true",
     help="Embed user and assistant turns for dense session retrieval; the default embeds user turns only.",
   )
-  run.add_argument("--cache", type=Path, default=Path("data/models"))
-  run.add_argument("--out", type=Path)
-  run.add_argument("--contexts", type=Path, help="Optional gold-free selected context JSONL.")
+  rank.add_argument("--cache", type=Path, default=Path("data/models"))
+  rank.add_argument("--out", type=Path, required=True)
+
+  replay = commands.add_parser("select", help="Replay a frozen ranking through governed selection.")
+  _add_corpus_arguments(replay)
+  replay.add_argument("--ranking", type=Path, required=True)
+  replay.add_argument("--ranking-sha256", required=True)
+  replay.add_argument("--depth", type=int, required=True)
+  replay.add_argument("--chars", type=int, default=180_000, help="Maximum kernel context characters.")
+  replay.add_argument("--lexical-weight", type=int, default=0, help="Kernel lexical reranking weight.")
+  replay.add_argument("--out", type=Path, required=True)
+  replay.add_argument("--contexts", type=Path, help="Optional gold-free selected context JSONL.")
   return parser
+
+
+def _add_corpus_arguments(parser: argparse.ArgumentParser) -> None:
+  source = parser.add_mutually_exclusive_group()
+  source.add_argument("--dataset", choices=tuple(_DATASETS), help="Pinned corpus; defaults to s.")
+  source.add_argument("--file", type=Path, help="Custom LongMemEval-shaped JSON file.")
+  parser.add_argument("--sha256", help="Required SHA-256 for --file.")
+  parser.add_argument("--revision", help="Required immutable identity for --file.")
+  parser.add_argument("--data", type=Path, default=Path("data"))
+  parser.add_argument("--manifest", type=Path, help="Frozen case manifest applied before offset and limit.")
+  parser.add_argument("--source", choices=_Source.__args__, default="sessions")
+  parser.add_argument(
+    "--chunk-chars",
+    type=int,
+    help="Maximum role-prefixed source characters per chunk; required for chunks.",
+  )
+  parser.add_argument("--artifact", type=Path, help="Required source-linked artifact for memories.")
+  parser.add_argument("--artifact-sha256", help="Required artifact SHA-256 for memories.")
+  parser.add_argument("--offset", type=int, default=0, help="First corpus case; defaults to 0.")
+  parser.add_argument("--limit", type=int, default=0, help="Number of cases; 0 means all.")
 
 
 def _fetch(args: argparse.Namespace) -> None:
@@ -231,41 +271,11 @@ def _fetch(args: argparse.Namespace) -> None:
   print(json.dumps({"dataset": args.dataset, "path": str(target), "status": "downloaded"}, sort_keys=True))
 
 
-def _run(args: argparse.Namespace) -> None:
-  _validate_run(args)
+def _rank(args: argparse.Namespace) -> None:
+  _validate_rank(args)
   started = time.perf_counter()
   loaded = time.perf_counter()
-  source = _source(args)
-  _verify_file(source["path"], sha256=source["sha256"], size=source["size"])
-  all_cases = _load(source["path"])
-  artifact, memories_by_case = _load_memories(args, source=source, cases=all_cases)
-  cases, selection = _select_cases(all_cases, args=args, source=source)
-  entries_by_case = {
-    case.question_id: (
-      _memory_entries(memories_by_case.get(case.question_id, ()))
-      if artifact is not None
-      else _chunk_entries(case, max_chars=args.chunk_chars)
-      if args.source == "chunks"
-      else _session_entries(case)
-    )
-    for case in cases
-  }
-  dense_entries_by_case = (
-    {case.question_id: _session_entries(case, full_turns=True) for case in cases}
-    if args.dense_full_turns
-    else entries_by_case
-  )
-  episode_entries_by_case = (
-    {
-      case.question_id: _episode_entries(
-        case,
-        availability=artifact.availability if artifact is not None else "released",
-      )
-      for case in cases
-    }
-    if args.episodes
-    else {}
-  )
+  corpus = _corpus(args, episodes=args.episodes)
   load_seconds = time.perf_counter() - loaded
 
   qdrant = None
@@ -275,27 +285,19 @@ def _run(args: argparse.Namespace) -> None:
     dense_batch = args.dense_batch or _DEFAULT_DENSE_BATCH
     indexed = time.perf_counter()
     qdrant = _Qdrant(
-      cases,
-      dense_entries_by_case,
+      corpus.cases,
+      corpus.dense_entries,
       hybrid=args.retriever == "qdrant-hybrid",
       model=args.model,
       cache=args.cache,
-      text=(
-        "memory text"
-        if artifact is not None
-        else "role-preserving chunks"
-        if args.source == "chunks"
-        else "full turns"
-        if args.dense_full_turns
-        else "user turns"
-      ),
+      text=_retrieval_text(args, corpus),
       batch_size=dense_batch,
     )
     if args.episodes:
       try:
         episode_qdrant = _Qdrant(
-          cases,
-          episode_entries_by_case,
+          corpus.cases,
+          corpus.episode_entries,
           hybrid=args.retriever == "qdrant-hybrid",
           model=args.model,
           cache=args.cache,
@@ -308,25 +310,14 @@ def _run(args: argparse.Namespace) -> None:
         raise
     index_seconds = time.perf_counter() - indexed
 
-  query_seconds = 0.0
-  kernel_seconds = 0.0
-  primary_retriever_identity = (
+  primary_identity = (
     qdrant.identity
     if qdrant is not None
-    else _retriever_identity(
-      args.retriever,
-      text=(
-        "memory text"
-        if artifact is not None
-        else "role-preserving chunks"
-        if args.source == "chunks"
-        else "user turns"
-      ),
-    )
+    else _retriever_identity(args.retriever, text=_retrieval_text(args, corpus))
   )
   retriever_identity = (
     {
-      "memories": primary_retriever_identity,
+      "memories": primary_identity,
       "episodes": (
         episode_qdrant.identity
         if episode_qdrant is not None
@@ -334,32 +325,24 @@ def _run(args: argparse.Namespace) -> None:
       ),
     }
     if args.episodes
-    else primary_retriever_identity
+    else primary_identity
   )
-  results: list[dict[str, Any]] = []
-  contexts: list[dict[str, Any]] = []
+  query_seconds = 0.0
+  cases = []
   try:
-    for case in cases:
-      entries = entries_by_case[case.question_id]
+    for case in corpus.cases:
+      entries = corpus.entries[case.question_id]
       queried = time.perf_counter()
+      limit = _candidate_limit(args.candidates, len(entries))
       hits = (
-        qdrant.retrieve(case, entries, limit=min(args.candidates, len(entries)))
+        qdrant.retrieve(case, entries, limit=limit)
         if qdrant is not None
-        else _retrieve_entries(
-          case,
-          entries,
-          retriever=args.retriever,
-          limit=args.candidates,
-        )
+        else _retrieve_entries(case, entries, retriever=args.retriever, limit=limit)
       )
-      episode_entries = episode_entries_by_case.get(case.question_id, ())
+      episode_entries = corpus.episode_entries.get(case.question_id, ())
       episode_hits = (
         (
-          episode_qdrant.retrieve(
-            case,
-            episode_entries,
-            limit=min(args.episodes, len(episode_entries)),
-          )
+          episode_qdrant.retrieve(case, episode_entries, limit=min(args.episodes, len(episode_entries)))
           if episode_qdrant is not None
           else _retrieve_episodes(
             case,
@@ -372,126 +355,11 @@ def _run(args: argparse.Namespace) -> None:
         else ()
       )
       query_seconds += time.perf_counter() - queried
-
-      governed = time.perf_counter()
-      if artifact is None:
-        kernel = _govern(
-          case,
-          hits,
-          entries=entries,
-          retriever=args.retriever,
-          top_k=args.top_k,
-          chars=args.chars,
-          lexical_weight=args.lexical_weight,
-        )
-      else:
-        kernel = _govern_memory(
-          case,
-          memories_by_case.get(case.question_id, ()),
-          hits,
-          episode_hits=episode_hits,
-          artifact=artifact,
-          source=source,
-          retriever=args.retriever,
-          top_k=args.top_k,
-          chars=args.chars,
-          lexical_weight=args.lexical_weight,
-        )
-      kernel_seconds += time.perf_counter() - governed
-      raw_ids = tuple(hit.source_id for hit in hits)
-      if artifact is None:
-        by_id = {entry.source_id: entry for entry in entries}
-        raw_benchmark_ids = tuple(by_id[source_id].benchmark_id for source_id in raw_ids)
-        selected_ids = kernel["selected_occurrence_ids"]
-        selected_benchmark_ids = tuple(by_id[source_id].benchmark_id for source_id in selected_ids)
-        if args.source == "chunks":
-          raw_benchmark_ids = _unique(raw_benchmark_ids)
-          selected_benchmark_ids = _unique(selected_benchmark_ids)
-          context_ids = {"selected_chunk_ids": selected_ids}
-          result_ids = {
-            "retrieved_chunk_ids": raw_ids,
-            "retrieved_session_ids": raw_benchmark_ids,
-            "selected_chunk_ids": selected_ids,
-            "selected_session_ids": selected_benchmark_ids,
-          }
-        else:
-          context_ids = {"selected_occurrence_ids": selected_ids}
-          result_ids = {
-            "retrieved_occurrence_ids": raw_ids,
-            "retrieved_session_ids": raw_benchmark_ids,
-            "selected_occurrence_ids": selected_ids,
-            "selected_session_ids": selected_benchmark_ids,
-          }
-      else:
-        by_id = {
-          value.record.record_id: value
-          for value in memories_by_case.get(case.question_id, ())
-        }
-        selected_ids = kernel["selected_memory_ids"]
-        episode_raw_ids = tuple(hit.source_id for hit in episode_hits)
-        episode_selected_ids = kernel["selected_episode_occurrence_ids"]
-        raw_sources = tuple(by_id[record_id].session.source_id for record_id in raw_ids)
-        selected_sources = tuple(by_id[record_id].session.source_id for record_id in selected_ids)
-        raw_benchmark_ids = _unique(
-          tuple(by_id[record_id].session.benchmark_id for record_id in raw_ids)
-          + tuple(_benchmark_id(case, source_id) for source_id in episode_raw_ids)
-        )
-        selected_benchmark_ids = _unique(
-          tuple(by_id[record_id].session.benchmark_id for record_id in selected_ids)
-          + tuple(_benchmark_id(case, source_id) for source_id in episode_selected_ids)
-        )
-        context_ids = {
-          "selected_memory_ids": selected_ids,
-          "selected_source_occurrence_ids": selected_sources,
-        }
-        result_ids = {
-          "retrieved_memory_ids": raw_ids,
-          "retrieved_source_occurrence_ids": raw_sources,
-          "retrieved_session_ids": raw_benchmark_ids,
-          "selected_memory_ids": selected_ids,
-          "selected_source_occurrence_ids": selected_sources,
-          "selected_session_ids": selected_benchmark_ids,
-        }
-        if args.episodes:
-          episode_fields = {
-            "retrieved_episode_occurrence_ids": episode_raw_ids,
-            "selected_episode_occurrence_ids": episode_selected_ids,
-            "episode_omissions": tuple(
-              {
-                "source_occurrence_id": session.source_id,
-                "reason": "after_cutoff",
-              }
-              for session in case.sessions
-              if artifact.availability == "causal" and session.at > case.asked_at
-            ),
-          }
-          context_ids = {
-            **context_ids,
-            "selected_episode_occurrence_ids": episode_selected_ids,
-          }
-          result_ids = {**result_ids, **episode_fields}
-      contexts.append(
+      cases.append(
         {
           "question_id": case.question_id,
-          "question": case.question,
-          "question_date": case.question_date,
-          **context_ids,
-          "context": kernel["content"],
-          "context_sha256": kernel["receipt"]["content_sha256"],
-        }
-      )
-      results.append(
-        {
-          "question_id": case.question_id,
-          "question_type": case.question_type,
-          "abstention": case.question_id.endswith("_abs"),
-          "answer_session_ids": case.answer_session_ids,
-          **result_ids,
-          "metrics": {
-            "retrieval": _metrics(raw_benchmark_ids, case.answer_session_ids),
-            "kernel": _metrics(selected_benchmark_ids, case.answer_session_ids),
-          },
-          "kernel": kernel["receipt"],
+          "candidates": _frozen_hits(hits, retriever=args.retriever),
+          "episode_candidates": _frozen_hits(episode_hits, retriever=args.retriever),
         }
       )
   finally:
@@ -500,46 +368,353 @@ def _run(args: argparse.Namespace) -> None:
     if episode_qdrant is not None:
       episode_qdrant.close()
 
-  config = {
-    "retriever": args.retriever,
-    "offset": args.offset,
-    "limit": len(cases),
-    "candidates": args.candidates,
-    "top_k": args.top_k,
-    "chars": args.chars,
-    "lexical_weight": args.lexical_weight,
-    "retriever_identity": retriever_identity,
-  }
-  if selection is not None:
-    config = {**config, "selection": selection}
-  if artifact is not None:
-    config = {**config, "source": "memories", "artifact": artifact.identity}
-  elif args.source == "chunks":
-    config = {**config, "source": "chunks", "chunk_chars": args.chunk_chars}
-  if args.episodes:
-    config = {**config, "episodes": args.episodes}
-  if args.dense_full_turns:
-    config = {**config, "dense_full_turns": True}
-  summary = _summary(results)
   semantic = {
-    "schema": "agos-memory-lab-longmem-v1",
+    "schema": _RANKING_SCHEMA,
     "benchmark": {
       "repository": _BENCHMARK_REPOSITORY,
       "revision": _BENCHMARK_REVISION,
     },
-    "dataset": {
-      "repository": source["repository"],
-      "revision": source["revision"],
-      "file": source["path"].name,
-      "sha256": source["sha256"],
-      "size": source["size"],
+    "dataset": _dataset_identity(corpus.source),
+    "config": {
+      **_corpus_config(args, corpus),
+      "candidates": args.candidates,
+      "retriever": args.retriever,
+      "retriever_identity": retriever_identity,
     },
+    "cases": cases,
+  }
+  ranking_id = _digest(semantic)
+  receipt = {
+    **semantic,
+    "ranking_id": ranking_id,
+    "measurements": {
+      "load_seconds": round(load_seconds, 6),
+      "index_seconds": round(index_seconds, 6),
+      "query_seconds": round(query_seconds, 6),
+      "total_seconds": round(time.perf_counter() - started, 6),
+    },
+  }
+  receipt = {**receipt, "receipt_sha256": _digest(receipt)}
+  _write(args.out, receipt)
+  print(
+    json.dumps(
+      {
+        "out": str(args.out),
+        "ranking_id": ranking_id,
+        "sha256": _file_digest(args.out),
+        "cases": len(cases),
+      },
+      indent=2,
+      sort_keys=True,
+    )
+  )
+
+
+def _corpus(args: argparse.Namespace, *, episodes: int) -> Corpus:
+  source = _source(args)
+  _verify_file(source["path"], sha256=source["sha256"], size=source["size"])
+  all_cases = _load(source["path"])
+  artifact, memories = _load_memories(args, source=source, cases=all_cases)
+  cases, selection = _select_cases(all_cases, args=args, source=source)
+  entries = {
+    case.question_id: (
+      _memory_entries(memories.get(case.question_id, ()))
+      if artifact is not None
+      else _chunk_entries(case, max_chars=args.chunk_chars)
+      if args.source == "chunks"
+      else _session_entries(case)
+    )
+    for case in cases
+  }
+  dense_entries = (
+    {case.question_id: _session_entries(case, full_turns=True) for case in cases}
+    if getattr(args, "dense_full_turns", False)
+    else entries
+  )
+  episode_entries = (
+    {
+      case.question_id: _episode_entries(
+        case,
+        availability=artifact.availability if artifact is not None else "released",
+      )
+      for case in cases
+    }
+    if episodes
+    else {}
+  )
+  return Corpus(
+    source=source,
+    artifact=artifact,
+    cases=cases,
+    selection=selection,
+    memories=memories,
+    entries=entries,
+    dense_entries=dense_entries,
+    episode_entries=episode_entries,
+  )
+
+
+def _retrieval_text(args: argparse.Namespace, corpus: Corpus) -> str:
+  if corpus.artifact is not None:
+    return "memory text"
+  if args.source == "chunks":
+    return "role-preserving chunks"
+  return "full turns" if getattr(args, "dense_full_turns", False) else "user turns"
+
+
+def _candidate_limit(requested: int, available: int) -> int:
+  return available if requested == 0 else min(requested, available)
+
+
+def _frozen_hits(hits: tuple[Hit, ...], *, retriever: str) -> tuple[dict[str, Any], ...]:
+  return tuple(
+    {
+      "source_id": hit.source_id,
+      "route": {
+        "lane": retriever,
+        "rank": rank,
+        "signal": retriever,
+      },
+      "paths": tuple(_path(path) for path in hit.paths),
+    }
+    for rank, hit in enumerate(hits, start=1)
+  )
+
+
+def _path(path: RankedPath) -> dict[str, Any]:
+  return {
+    "lane": path.lane,
+    "rank": path.rank,
+    "signal": path.signal,
+    "relation": path.relation,
+  }
+
+
+def _corpus_config(args: argparse.Namespace, corpus: Corpus) -> dict[str, Any]:
+  config: dict[str, Any] = {
+    "source": args.source,
+    "offset": args.offset,
+    "limit": len(corpus.cases),
+  }
+  if corpus.selection is not None:
+    config["selection"] = corpus.selection
+  if corpus.artifact is not None:
+    config["artifact"] = corpus.artifact.identity
+  elif args.source == "chunks":
+    config["chunk_chars"] = args.chunk_chars
+  episodes = getattr(args, "episodes", 0)
+  if episodes:
+    config["episodes"] = episodes
+  if getattr(args, "dense_full_turns", False):
+    config["dense_full_turns"] = True
+  return config
+
+
+def _dataset_identity(source: dict[str, Any]) -> dict[str, Any]:
+  return {
+    "repository": source["repository"],
+    "revision": source["revision"],
+    "file": source["path"].name,
+    "sha256": source["sha256"],
+    "size": source["size"],
+  }
+
+
+def _select(args: argparse.Namespace) -> None:
+  _validate_select(args)
+  started = time.perf_counter()
+  loaded = time.perf_counter()
+  ranking = _load_ranking(args.ranking, sha256=args.ranking_sha256)
+  rank_config = ranking["config"]
+  episodes = rank_config.get("episodes", 0)
+  corpus = _corpus(args, episodes=episodes)
+  _bind_ranking(ranking, corpus=corpus, args=args)
+  ranked_cases = {value["question_id"]: value for value in ranking["cases"]}
+  load_seconds = time.perf_counter() - loaded
+  kernel_seconds = 0.0
+  source = corpus.source
+  artifact = corpus.artifact
+  cases = corpus.cases
+  memories_by_case = corpus.memories
+  entries_by_case = corpus.entries
+  retriever = rank_config["retriever"]
+  results: list[dict[str, Any]] = []
+  contexts: list[dict[str, Any]] = []
+  for case in cases:
+    entries = entries_by_case[case.question_id]
+    frozen = ranked_cases[case.question_id]
+    ranked_hits = _thaw_hits(
+      frozen["candidates"],
+      retriever=retriever,
+      allowed={entry.source_id for entry in entries},
+    )
+    hits = ranked_hits[: args.depth]
+    depth_omissions = tuple(
+      {
+        "source_id": hit.source_id,
+        "rank": rank,
+        "reason": "retrieval_depth",
+      }
+      for rank, hit in enumerate(ranked_hits[args.depth :], start=args.depth + 1)
+    )
+    episode_hits = _thaw_hits(
+      frozen["episode_candidates"],
+      retriever=retriever,
+      allowed={entry.source_id for entry in corpus.episode_entries.get(case.question_id, ())},
+    )
+
+    governed = time.perf_counter()
+    if artifact is None:
+      kernel = _govern(
+        case,
+        hits,
+        entries=entries,
+        retriever=retriever,
+        top_k=args.depth,
+        chars=args.chars,
+        lexical_weight=args.lexical_weight,
+      )
+    else:
+      kernel = _govern_memory(
+        case,
+        memories_by_case.get(case.question_id, ()),
+        hits,
+        episode_hits=episode_hits,
+        artifact=artifact,
+        source=source,
+        retriever=retriever,
+        top_k=args.depth,
+        chars=args.chars,
+        lexical_weight=args.lexical_weight,
+      )
+    kernel_seconds += time.perf_counter() - governed
+    raw_ids = tuple(hit.source_id for hit in hits)
+    if artifact is None:
+      by_id = {entry.source_id: entry for entry in entries}
+      raw_benchmark_ids = tuple(by_id[source_id].benchmark_id for source_id in raw_ids)
+      selected_ids = kernel["selected_occurrence_ids"]
+      selected_benchmark_ids = tuple(by_id[source_id].benchmark_id for source_id in selected_ids)
+      if args.source == "chunks":
+        raw_benchmark_ids = _unique(raw_benchmark_ids)
+        selected_benchmark_ids = _unique(selected_benchmark_ids)
+        context_ids = {"selected_chunk_ids": selected_ids}
+        result_ids = {
+          "retrieved_chunk_ids": raw_ids,
+          "retrieved_session_ids": raw_benchmark_ids,
+          "selected_chunk_ids": selected_ids,
+          "selected_session_ids": selected_benchmark_ids,
+        }
+      else:
+        context_ids = {"selected_occurrence_ids": selected_ids}
+        result_ids = {
+          "retrieved_occurrence_ids": raw_ids,
+          "retrieved_session_ids": raw_benchmark_ids,
+          "selected_occurrence_ids": selected_ids,
+          "selected_session_ids": selected_benchmark_ids,
+        }
+    else:
+      by_id = {
+        value.record.record_id: value
+        for value in memories_by_case.get(case.question_id, ())
+      }
+      selected_ids = kernel["selected_memory_ids"]
+      episode_raw_ids = tuple(hit.source_id for hit in episode_hits)
+      episode_selected_ids = kernel["selected_episode_occurrence_ids"]
+      raw_sources = tuple(by_id[record_id].session.source_id for record_id in raw_ids)
+      selected_sources = tuple(by_id[record_id].session.source_id for record_id in selected_ids)
+      raw_benchmark_ids = _unique(
+        tuple(by_id[record_id].session.benchmark_id for record_id in raw_ids)
+        + tuple(_benchmark_id(case, source_id) for source_id in episode_raw_ids)
+      )
+      selected_benchmark_ids = _unique(
+        tuple(by_id[record_id].session.benchmark_id for record_id in selected_ids)
+        + tuple(_benchmark_id(case, source_id) for source_id in episode_selected_ids)
+      )
+      context_ids = {
+        "selected_memory_ids": selected_ids,
+        "selected_source_occurrence_ids": selected_sources,
+      }
+      result_ids = {
+        "retrieved_memory_ids": raw_ids,
+        "retrieved_source_occurrence_ids": raw_sources,
+        "retrieved_session_ids": raw_benchmark_ids,
+        "selected_memory_ids": selected_ids,
+        "selected_source_occurrence_ids": selected_sources,
+        "selected_session_ids": selected_benchmark_ids,
+      }
+      if episodes:
+        episode_fields = {
+          "retrieved_episode_occurrence_ids": episode_raw_ids,
+          "selected_episode_occurrence_ids": episode_selected_ids,
+          "episode_omissions": tuple(
+            {
+              "source_occurrence_id": session.source_id,
+              "reason": "after_cutoff",
+            }
+            for session in case.sessions
+            if artifact.availability == "causal" and session.at > case.asked_at
+          ),
+        }
+        context_ids = {
+          **context_ids,
+          "selected_episode_occurrence_ids": episode_selected_ids,
+        }
+        result_ids = {**result_ids, **episode_fields}
+    contexts.append(
+      {
+        "question_id": case.question_id,
+        "question": case.question,
+        "question_date": case.question_date,
+        **context_ids,
+        "context": kernel["content"],
+        "context_sha256": kernel["receipt"]["content_sha256"],
+      }
+    )
+    results.append(
+      {
+        "question_id": case.question_id,
+        "question_type": case.question_type,
+        "abstention": case.question_id.endswith("_abs"),
+        "answer_session_ids": case.answer_session_ids,
+        "depth_omissions": depth_omissions,
+        **result_ids,
+        "metrics": {
+          "retrieval": _metrics(raw_benchmark_ids, case.answer_session_ids),
+          "kernel": _metrics(selected_benchmark_ids, case.answer_session_ids),
+        },
+        "kernel": kernel["receipt"],
+      }
+    )
+
+  config = {
+    **_corpus_config(args, corpus),
+    "retriever": retriever,
+    "retriever_identity": rank_config["retriever_identity"],
+    "ranking": {
+      "file": args.ranking.name,
+      "sha256": args.ranking_sha256,
+      "ranking_id": ranking["ranking_id"],
+    },
+    "depth": args.depth,
+    "chars": args.chars,
+    "lexical_weight": args.lexical_weight,
+  }
+  if episodes:
+    config["episodes"] = episodes
+  summary = _summary(results)
+  semantic = {
+    "schema": _SELECTION_SCHEMA,
+    "benchmark": {
+      "repository": _BENCHMARK_REPOSITORY,
+      "revision": _BENCHMARK_REVISION,
+    },
+    "dataset": _dataset_identity(source),
     "kernel": version("agos-memory"),
     "config": config,
     "summary": summary,
     "cases": results,
   }
-  run_id = _digest({**semantic, "summary": _identity_summary(summary)})
+  run_id = _digest(_selection_identity(semantic))
   context_output = None
   if args.contexts is not None:
     context_output = {
@@ -554,20 +729,19 @@ def _run(args: argparse.Namespace) -> None:
     "run_id": run_id,
     "measurements": {
       "load_seconds": round(load_seconds, 6),
-      "index_seconds": round(index_seconds, 6),
-      "query_seconds": round(query_seconds, 6),
+      "index_seconds": 0.0,
+      "query_seconds": 0.0,
       "kernel_seconds": round(kernel_seconds, 6),
       "total_seconds": round(time.perf_counter() - started, 6),
     },
     "contexts": context_output,
   }
   receipt = {**receipt, "receipt_sha256": _digest(receipt)}
-  out = args.out or Path("runs") / f"{args.retriever}-{run_id[:12]}.json"
-  _write(out, receipt)
+  _write(args.out, receipt)
   print(
     json.dumps(
       {
-        "out": str(out),
+        "out": str(args.out),
         "contexts": str(args.contexts) if args.contexts is not None else None,
         "run_id": run_id,
         "summary": receipt["summary"],
@@ -576,6 +750,226 @@ def _run(args: argparse.Namespace) -> None:
       sort_keys=True,
     )
   )
+
+
+def _load_ranking(path: Path, *, sha256: str) -> dict[str, Any]:
+  try:
+    raw = path.read_bytes()
+    if hashlib.sha256(raw).hexdigest() != sha256:
+      raise LongMemError("ranking_sha256_mismatch")
+    value = json.loads(raw, parse_constant=_invalid_constant)
+  except LongMemError:
+    raise
+  except (OSError, UnicodeDecodeError, json.JSONDecodeError, ValueError) as exc:
+    raise LongMemError(f"ranking_read_failed:{exc}") from exc
+  expected = {
+    "schema",
+    "benchmark",
+    "dataset",
+    "config",
+    "cases",
+    "ranking_id",
+    "measurements",
+    "receipt_sha256",
+  }
+  if not isinstance(value, dict) or set(value) != expected or value.get("schema") != _RANKING_SCHEMA:
+    raise LongMemError("ranking_shape_invalid")
+  receipt_sha256 = value["receipt_sha256"]
+  if not _sha256(receipt_sha256):
+    raise LongMemError("ranking_receipt_identity_invalid")
+  body = {key: item for key, item in value.items() if key != "receipt_sha256"}
+  if receipt_sha256 != _digest(body):
+    raise LongMemError("ranking_receipt_identity_mismatch")
+  semantic = {
+    key: value[key]
+    for key in ("schema", "benchmark", "dataset", "config", "cases")
+  }
+  if not _sha256(value["ranking_id"]):
+    raise LongMemError("ranking_identity_invalid")
+  if value["ranking_id"] != _digest(semantic):
+    raise LongMemError("ranking_identity_mismatch")
+  if not isinstance(value["config"], dict) or not isinstance(value["cases"], list):
+    raise LongMemError("ranking_shape_invalid")
+  measurements = value["measurements"]
+  if (
+    not isinstance(measurements, dict)
+    or set(measurements) != {"load_seconds", "index_seconds", "query_seconds", "total_seconds"}
+    or any(
+      isinstance(item, bool) or not isinstance(item, (int, float)) or item < 0
+      for item in measurements.values()
+    )
+  ):
+    raise LongMemError("ranking_measurements_invalid")
+  return value
+
+
+def _bind_ranking(
+  ranking: dict[str, Any],
+  *,
+  corpus: Corpus,
+  args: argparse.Namespace,
+) -> None:
+  if ranking["benchmark"] != {
+    "repository": _BENCHMARK_REPOSITORY,
+    "revision": _BENCHMARK_REVISION,
+  }:
+    raise LongMemError("ranking_benchmark_mismatch")
+  if ranking["dataset"] != _dataset_identity(corpus.source):
+    raise LongMemError("ranking_dataset_mismatch")
+  config = ranking["config"]
+  required = {"source", "offset", "limit", "candidates", "retriever", "retriever_identity"}
+  optional = {"selection", "artifact", "chunk_chars", "episodes", "dense_full_turns"}
+  if not required <= set(config) or not set(config) <= required | optional:
+    raise LongMemError("ranking_config_invalid")
+  expected_scope = _corpus_config(args, corpus)
+  actual_scope = {key: config.get(key) for key in expected_scope}
+  if actual_scope != expected_scope:
+    raise LongMemError("ranking_scope_mismatch")
+  if set(config) - required - set(expected_scope) - {"episodes", "dense_full_turns"}:
+    raise LongMemError("ranking_config_invalid")
+  candidates = config["candidates"]
+  retriever = config["retriever"]
+  episodes = config.get("episodes", 0)
+  if (
+    isinstance(candidates, bool)
+    or not isinstance(candidates, int)
+    or candidates < 0
+    or retriever not in _Retriever.__args__
+    or not isinstance(config["retriever_identity"], dict)
+    or isinstance(episodes, bool)
+    or not isinstance(episodes, int)
+    or episodes < 0
+    or episodes > args.depth
+    or (episodes and args.source != "memories")
+    or (config.get("dense_full_turns", False) and (not retriever.startswith("qdrant-") or args.source != "sessions"))
+  ):
+    raise LongMemError("ranking_config_invalid")
+  if episodes and args.depth > _MAX_ROUTE_RANK:
+    raise LongMemError("episode_replay_depth_exceeds_route_limit")
+  if not retriever.startswith("qdrant-"):
+    expected_identity = (
+      {
+        "memories": _retriever_identity(retriever, text=_ranking_text(config)),
+        "episodes": _retriever_identity(retriever, text="user turns"),
+      }
+      if episodes
+      else _retriever_identity(retriever, text=_ranking_text(config))
+    )
+    if config["retriever_identity"] != expected_identity:
+      raise LongMemError("ranking_retriever_identity_mismatch")
+  expected_ids = tuple(case.question_id for case in corpus.cases)
+  case_ids = tuple(
+    value.get("question_id") if isinstance(value, dict) else None
+    for value in ranking["cases"]
+  )
+  if case_ids != expected_ids or len(case_ids) != len(set(case_ids)):
+    raise LongMemError("ranking_case_scope_mismatch")
+  for case, value in zip(corpus.cases, ranking["cases"], strict=True):
+    if set(value) != {"question_id", "candidates", "episode_candidates"}:
+      raise LongMemError("ranking_case_shape_invalid")
+    primary = _thaw_hits(
+      value["candidates"],
+      retriever=retriever,
+      allowed={entry.source_id for entry in corpus.entries[case.question_id]},
+    )
+    episode = _thaw_hits(
+      value["episode_candidates"],
+      retriever=retriever,
+      allowed={entry.source_id for entry in corpus.episode_entries.get(case.question_id, ())},
+    )
+    available = len(corpus.entries[case.question_id])
+    expected_count = (
+      0
+      if retriever == "none"
+      else available
+      if candidates == 0 or retriever == "full"
+      else min(candidates, available)
+    )
+    expected_episodes = (
+      0
+      if retriever == "none"
+      else min(episodes, len(corpus.episode_entries.get(case.question_id, ())))
+    )
+    if len(primary) != expected_count or len(episode) != expected_episodes:
+      raise LongMemError("ranking_candidate_count_mismatch")
+
+
+def _ranking_text(config: dict[str, Any]) -> str:
+  if config["source"] == "memories":
+    return "memory text"
+  if config["source"] == "chunks":
+    return "role-preserving chunks"
+  return "full turns" if config.get("dense_full_turns", False) else "user turns"
+
+
+def _thaw_hits(
+  values: Any,
+  *,
+  retriever: str,
+  allowed: set[str],
+) -> tuple[Hit, ...]:
+  if not isinstance(values, list):
+    raise LongMemError("ranking_candidates_invalid")
+  hits = []
+  for rank, value in enumerate(values, start=1):
+    if not isinstance(value, dict) or set(value) != {"source_id", "route", "paths"}:
+      raise LongMemError("ranking_candidate_shape_invalid")
+    source_id = value["source_id"]
+    route = value["route"]
+    paths = value["paths"]
+    if (
+      not isinstance(source_id, str)
+      or not source_id
+      or source_id not in allowed
+      or not isinstance(route, dict)
+      or route != {"lane": retriever, "rank": rank, "signal": retriever}
+      or not isinstance(paths, list)
+    ):
+      raise LongMemError("ranking_candidate_invalid")
+    parsed = []
+    for path in paths:
+      if not isinstance(path, dict) or set(path) != {"lane", "rank", "signal", "relation"}:
+        raise LongMemError("ranking_path_invalid")
+      if (
+        not isinstance(path["lane"], str)
+        or not path["lane"].strip()
+        or isinstance(path["rank"], bool)
+        or not isinstance(path["rank"], int)
+        or path["rank"] < 1
+        or not isinstance(path["signal"], str)
+        or not path["signal"].strip()
+        or len(path["signal"]) > 512
+        or (
+          path["rank"] > _MAX_ROUTE_RANK
+          and len(f'{path["signal"]}:frozen-rank={path["rank"]}') > 512
+        )
+        or (
+          path["relation"] is not None
+          and (
+            not isinstance(path["relation"], str)
+            or not path["relation"].strip()
+            or len(path["relation"]) > 512
+          )
+        )
+      ):
+        raise LongMemError("ranking_path_invalid")
+      parsed.append(RankedPath(**path))
+    hits.append(Hit(source_id, tuple(parsed)))
+  if len(hits) != len({hit.source_id for hit in hits}):
+    raise LongMemError("ranking_candidate_identity_duplicated")
+  return tuple(hits)
+
+
+def _selection_identity(semantic: dict[str, Any]) -> dict[str, Any]:
+  config = semantic["config"]
+  return {
+    **semantic,
+    "config": {
+      **config,
+      "ranking": {"ranking_id": config["ranking"]["ranking_id"]},
+    },
+    "summary": _identity_summary(semantic["summary"]),
+  }
 
 
 def _source(args: argparse.Namespace) -> dict[str, Any]:
@@ -757,8 +1151,6 @@ def _retrieve_entries(
   elif retriever == "full":
     ordered = list(enumerate(entries))
     limit = len(entries)
-    if limit > 100:
-      raise LongMemError("full_retriever_route_limit_exceeded")
   elif retriever == "lexical":
     bm25 = BM25Okapi([entry.text.split(" ") for entry in entries])
     scores = bm25.get_scores(case.question.split(" "))
@@ -801,13 +1193,57 @@ def _rrf_entries(
     for rank, hit in enumerate(ranking.hits, start=1):
       scores[hit.source_id] = scores.get(hit.source_id, 0.0) + 1 / (60 + rank)
       paths.setdefault(hit.source_id, []).append(
-        SelectionPath(lane=ranking.lane, rank=rank, signal="retrieved")
+        RankedPath(lane=ranking.lane, rank=rank, signal="retrieved")
       )
   order = {entry.source_id: index for index, entry in enumerate(entries)}
   if not set(scores) <= set(order):
     raise LongMemError("rrf_result_scope_mismatch")
   source_ids = sorted(scores, key=lambda source_id: (-scores[source_id], order[source_id]))
   return tuple(Hit(source_id, tuple(paths[source_id])) for source_id in source_ids[:limit])
+
+
+def _ranking_partition(base: str, *, rank: int, total: int) -> str:
+  pages = max(1, math.ceil(total / _MAX_ROUTE_RANK))
+  if pages == 1:
+    return base
+  return f"{base}:frozen-page:{(rank - 1) // _MAX_ROUTE_RANK}"
+
+
+def _ranking_priorities(base: str, *, total: int) -> tuple[SelectionPriority, ...]:
+  pages = max(1, math.ceil(total / _MAX_ROUTE_RANK))
+  if pages == 1:
+    return (SelectionPriority(label=base, score=0),)
+  return tuple(
+    SelectionPriority(
+      label=f"{base}:frozen-page:{page}",
+      score=(pages - page - 1) * _MAX_ROUTE_RANK,
+    )
+    for page in range(pages)
+  )
+
+
+def _kernel_rank(rank: int) -> int:
+  return (rank - 1) % _MAX_ROUTE_RANK + 1
+
+
+def _kernel_signal(signal: str, *, rank: int, total: int) -> str:
+  return signal if total <= _MAX_ROUTE_RANK else f"{signal}:frozen-rank={rank}"
+
+
+def _kernel_paths(paths: tuple[RankedPath, ...]) -> tuple[SelectionPath, ...]:
+  return tuple(
+    SelectionPath(
+      lane=path.lane,
+      rank=_kernel_rank(path.rank),
+      signal=(
+        path.signal
+        if path.rank <= _MAX_ROUTE_RANK
+        else f"{path.signal}:frozen-rank={path.rank}"
+      ),
+      relation=path.relation,
+    )
+    for path in paths
+  )
 
 
 def _govern(
@@ -824,14 +1260,21 @@ def _govern(
   by_id = {entry.source_id: entry for entry in entries}
   if any(hit.source_id not in by_id for hit in hits):
     raise LongMemError("retrieval_result_scope_mismatch")
-  items = tuple(_entry_item(by_id[hit.source_id], paths=hit.paths) for hit in hits)
+  items = tuple(
+    _entry_item(
+      by_id[hit.source_id],
+      partition=_ranking_partition("history", rank=rank, total=len(hits)),
+      paths=_kernel_paths(hit.paths),
+    )
+    for rank, hit in enumerate(hits, start=1)
+  )
   routes = tuple(
     SelectionRoute(
       source="session",
       source_id=hit.source_id,
       lane=retriever,
-      rank=rank,
-      signal=retriever,
+      rank=_kernel_rank(rank),
+      signal=_kernel_signal(retriever, rank=rank, total=len(hits)),
     )
     for rank, hit in enumerate(hits, start=1)
   )
@@ -841,12 +1284,13 @@ def _govern(
     query=case.question,
     limits=SelectionLimits(max_items=top_k, max_chars=chars),
     policy=SelectionPolicy(
-      partitions=(SelectionPriority(label="history", score=0),),
+      partitions=_ranking_priorities("history", total=len(hits)),
       kinds=(SelectionPriority(label="session", score=0),),
       source_order=("session",),
       route_order=(retriever,),
       lexical_weight=lexical_weight,
-      route_rank_ceiling=100,
+      confidence_weight=0,
+      route_rank_ceiling=_MAX_ROUTE_RANK,
     ),
     now=case.asked_at,
     include_paths=True,
@@ -873,6 +1317,7 @@ def _govern(
 def _session_item(
   session: Session,
   *,
+  partition: str = "history",
   paths: tuple[SelectionPath, ...] = (),
 ) -> SelectionItem:
   return _entry_item(
@@ -884,6 +1329,7 @@ def _session_item(
       content=session.content,
       revision=session.date,
     ),
+    partition=partition,
     paths=paths,
   )
 
@@ -891,12 +1337,13 @@ def _session_item(
 def _entry_item(
   entry: Entry,
   *,
+  partition: str = "history",
   paths: tuple[SelectionPath, ...] = (),
 ) -> SelectionItem:
   return SelectionItem(
     source="session",
     source_id=entry.source_id,
-    partition="history",
+    partition=partition,
     kind="session",
     text=entry.text,
     content=(
@@ -939,7 +1386,7 @@ def _govern_memory(
   reopened = {}
   items = []
   policy = RetentionPolicy()
-  for hit in hits:
+  for rank, hit in enumerate(hits, start=1):
     value = by_id[hit.source_id]
     decision = retain(
       RetentionState(
@@ -957,7 +1404,7 @@ def _govern_memory(
       SelectionItem(
         source="memory",
         source_id=value.record.record_id,
-        partition="case",
+        partition=_ranking_partition("case", rank=rank, total=len(hits)),
         kind=value.record.kind,
         text=value.record.text,
         content=value.record.text,
@@ -966,11 +1413,11 @@ def _govern_memory(
         revision=artifact.artifact_id,
         source_digest=value.record.source.digest,
         omission="retention" if isinstance(decision, Omit) else None,
-        paths=hit.paths,
+        paths=_kernel_paths(hit.paths),
       )
     )
   items.extend(
-    _session_item(sessions[hit.source_id], paths=hit.paths)
+    _session_item(sessions[hit.source_id], paths=_kernel_paths(hit.paths))
     for hit in episode_hits
   )
   routes = tuple(
@@ -978,8 +1425,8 @@ def _govern_memory(
       source="memory",
       source_id=hit.source_id,
       lane=retriever,
-      rank=rank,
-      signal=retriever,
+      rank=_kernel_rank(rank),
+      signal=_kernel_signal(retriever, rank=rank, total=len(hits)),
     )
     for rank, hit in enumerate(hits, start=1)
     if reopened[hit.source_id]["decision"] == "current"
@@ -1000,7 +1447,7 @@ def _govern_memory(
     query=case.question,
     limits=SelectionLimits(max_items=top_k, max_chars=chars),
     policy=SelectionPolicy(
-      partitions=(SelectionPriority(label="case", score=0),)
+      partitions=_ranking_priorities("case", total=len(hits))
       + ((SelectionPriority(label="history", score=0),) if mixed else ()),
       kinds=tuple(
         SelectionPriority(label=kind, score=0)
@@ -1009,7 +1456,8 @@ def _govern_memory(
       source_order=("memory", "session") if mixed else ("memory",),
       route_order=(retriever,),
       lexical_weight=lexical_weight,
-      route_rank_ceiling=100,
+      confidence_weight=0,
+      route_rank_ceiling=_MAX_ROUTE_RANK,
     ),
     now=now,
     include_paths=True,
@@ -1184,6 +1632,7 @@ def _selection_summary(results: list[dict[str, Any]]) -> dict[str, Any]:
       reasons[reason] = reasons.get(reason, 0) + 1
   return {
     "truncated_cases": sum(result["kernel"]["truncated"] for result in results),
+    "depth_omissions": sum(len(result.get("depth_omissions", ())) for result in results),
     "mean_candidates": round(fmean(result["kernel"]["source_count"] for result in results), 8),
     "mean_selected": round(fmean(result["kernel"]["included_count"] for result in results), 8),
     "mean_selected_items": round(fmean(_selected_item_count(result) for result in results), 8),
@@ -1474,7 +1923,8 @@ def _verify_file(path: Path, *, sha256: str, size: int) -> None:
     raise LongMemError("dataset_sha256_mismatch")
 
 
-def _validate_run(args: argparse.Namespace) -> None:
+def _validate_rank(args: argparse.Namespace) -> None:
+  _validate_corpus(args)
   if args.dense_full_turns and (not args.retriever.startswith("qdrant-") or args.source != "sessions"):
     raise LongMemError("dense_full_turns_requires_qdrant_sessions")
   if args.dense_batch is not None:
@@ -1482,10 +1932,32 @@ def _validate_run(args: argparse.Namespace) -> None:
       raise LongMemError("dense_batch_requires_qdrant")
     if args.dense_batch < 1 or args.dense_batch > _MAX_DENSE_BATCH:
       raise LongMemError("dense_batch_invalid")
-  if args.episodes < 0 or args.episodes > args.top_k:
+  if args.episodes < 0:
     raise LongMemError("episode_candidate_limit_invalid")
   if args.episodes and args.source != "memories":
     raise LongMemError("episode_candidates_require_memories")
+  if args.candidates < 0:
+    raise LongMemError("candidate_limit_invalid")
+
+
+def _validate_select(args: argparse.Namespace) -> None:
+  _validate_corpus(args)
+  if not _sha256(args.ranking_sha256):
+    raise LongMemError("ranking_sha256_invalid")
+  if args.depth < 1:
+    raise LongMemError("depth_invalid")
+  if args.chars < 1:
+    raise LongMemError("char_limit_invalid")
+  if args.lexical_weight < 0:
+    raise LongMemError("lexical_weight_invalid")
+  outputs = {args.out.resolve()}
+  if args.contexts is not None:
+    outputs.add(args.contexts.resolve())
+  if len(outputs) != 1 + int(args.contexts is not None) or args.ranking.resolve() in outputs:
+    raise LongMemError("selection_output_collision")
+
+
+def _validate_corpus(args: argparse.Namespace) -> None:
   if args.source == "chunks":
     if args.chunk_chars is None:
       raise LongMemError("chunk_chars_required")
@@ -1504,21 +1976,6 @@ def _validate_run(args: argparse.Namespace) -> None:
   ):
     if value < 0:
       raise LongMemError(error)
-  for value, error in (
-    (args.candidates, "candidate_limit_invalid"),
-    (args.top_k, "top_k_invalid"),
-    (args.chars, "char_limit_invalid"),
-  ):
-    if value < 1:
-      raise LongMemError(error)
-  if args.candidates > 100:
-    raise LongMemError("candidate_limit_invalid")
-  if args.top_k > 100:
-    raise LongMemError("top_k_invalid")
-  if args.lexical_weight < 0:
-    raise LongMemError("lexical_weight_invalid")
-  if args.top_k > args.candidates and args.retriever != "full":
-    raise LongMemError("top_k_exceeds_candidates")
 
 
 def _benchmark_id(case: Case, source_id: str) -> str:
@@ -1550,6 +2007,28 @@ def _write_jsonl(path: Path, values: list[dict[str, Any]]) -> str:
 
 def _digest(value: Any) -> str:
   return hashlib.sha256(json.dumps(value, separators=(",", ":"), sort_keys=True).encode()).hexdigest()
+
+
+def _file_digest(path: Path) -> str:
+  digest = hashlib.sha256()
+  with path.open("rb") as source:
+    while chunk := source.read(1024 * 1024):
+      digest.update(chunk)
+  return digest.hexdigest()
+
+
+def _sha256(value: Any) -> bool:
+  if not isinstance(value, str) or len(value) != 64:
+    return False
+  try:
+    bytes.fromhex(value)
+  except ValueError:
+    return False
+  return True
+
+
+def _invalid_constant(value: str) -> None:
+  raise ValueError(value)
 
 
 def _retriever_identity(retriever: _Retriever, *, text: str = "user turns") -> dict[str, Any]:

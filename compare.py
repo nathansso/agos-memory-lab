@@ -10,15 +10,14 @@ from pathlib import Path
 from typing import Any
 
 
-_LONGMEM_SCHEMA = "agos-memory-lab-longmem-v1"
+_LONGMEM_SCHEMA = "agos-memory-lab-longmem-v2"
 _READ_SCHEMA = "agos-memory-lab-read-v4"
 _JUDGE_SCHEMA = "agos-memory-lab-judge-v4"
 _CONTROL_KEYS = (
   "retriever",
   "offset",
   "limit",
-  "candidates",
-  "top_k",
+  "depth",
   "chars",
   "lexical_weight",
 )
@@ -190,6 +189,11 @@ def _longmem(receipt: Receipt, *, source: str) -> Receipt:
     key: value[key]
     for key in expected - {"run_id", "measurements", "contexts", "receipt_sha256"}
   }
+  ranking = _object(semantic["config"].get("ranking"), error=f"{source}_ranking_invalid")
+  semantic["config"] = {
+    **semantic["config"],
+    "ranking": {"ranking_id": ranking.get("ranking_id")},
+  }
   semantic["summary"] = _longmem_identity_summary(semantic["summary"])
   if _sha256(value["run_id"], error=f"{source}_run_identity_invalid") != _digest(semantic):
     raise CompareError(f"{source}_run_identity_mismatch")
@@ -273,23 +277,29 @@ def _contract(sessions: dict[str, Any], memories: dict[str, Any]) -> dict[str, A
 
 def _retrieval_contract(value: Any, *, source: str) -> dict[str, Any]:
   config = _object(value, error=f"{source}_config_invalid")
-  expected = set(_CONTROL_KEYS) | {"retriever_identity"}
+  expected = set(_CONTROL_KEYS) | {"retriever_identity", "ranking", "source"}
   if source == "memories":
-    expected |= {"source", "artifact"}
+    expected.add("artifact")
     if "episodes" in config:
       expected.add("episodes")
   if set(config) != expected:
     raise CompareError(f"{source}_config_invalid")
   episodes = config.get("episodes", 0)
-  top_k = config.get("top_k")
+  depth = config.get("depth")
   if (
     not isinstance(episodes, int)
     or isinstance(episodes, bool)
-    or not isinstance(top_k, int)
-    or isinstance(top_k, bool)
-    or not 0 <= episodes <= top_k
+    or not isinstance(depth, int)
+    or isinstance(depth, bool)
+    or not 0 <= episodes <= depth
   ):
     raise CompareError("memories_episode_candidates_invalid")
+  ranking = _object(config["ranking"], error=f"{source}_ranking_invalid")
+  if set(ranking) != {"file", "sha256", "ranking_id"}:
+    raise CompareError(f"{source}_ranking_invalid")
+  _text(ranking["file"], error=f"{source}_ranking_invalid")
+  _sha256(ranking["sha256"], error=f"{source}_ranking_invalid")
+  _sha256(ranking["ranking_id"], error=f"{source}_ranking_invalid")
   identity = config["retriever_identity"]
   if episodes:
     identity = _object(identity, error="memories_retriever_identity_invalid")
@@ -369,6 +379,7 @@ def _report(
       "context": value["summary"]["selection"],
       "measurements": value["measurements"],
       "contexts": value["contexts"],
+      "ranking": config["ranking"],
       "support": _support(value),
     },
     "artifact": config.get("artifact"),
@@ -510,26 +521,28 @@ def _longmem_summary(value: dict[str, Any], *, error: str) -> None:
   _metrics(summary["retrieval"], error=error)
   _metrics(summary["kernel"], error=error)
   selection = _object(summary["selection"], error=error)
-  legacy_selection = {
+  required_selection = {
     "truncated_cases",
+    "depth_omissions",
     "mean_candidates",
     "mean_selected",
     "mean_content_chars",
+    "mean_selected_items",
+    "mean_distinct_sessions",
     "outcomes",
   }
-  additive_selection = {"mean_selected_items", "mean_distinct_sessions"}
-  if set(selection) not in {frozenset(legacy_selection), frozenset(legacy_selection | additive_selection)}:
+  if set(selection) != required_selection:
     raise CompareError(error)
   _count(selection["truncated_cases"], error=error)
+  _count(selection["depth_omissions"], error=error)
   for key in (
     "mean_candidates",
     "mean_selected",
     "mean_content_chars",
+    "mean_selected_items",
+    "mean_distinct_sessions",
   ):
     _number(selection[key], error=error)
-  for key in additive_selection:
-    if key in selection:
-      _number(selection[key], error=error)
   outcomes = _object(selection["outcomes"], error=error)
   for count in outcomes.values():
     _count(count, error=error)

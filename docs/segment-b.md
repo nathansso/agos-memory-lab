@@ -58,7 +58,7 @@ cost money. Rung 5 additionally requires a paid extraction pass over the corpus.
 Rungs 3 and 4 run through the PEP 723 script header, not the project venv:
 
 ```powershell
-uv run longmem.py run --retriever qdrant-dense ...
+uv run longmem.py rank --retriever qdrant-dense --out RANKING.json ...
 ```
 
 `.venv\Scripts\python.exe` raises `qdrant_dependency_missing:run_with_uv_script`

@@ -257,30 +257,23 @@ def _runs(
   sessions = tmp_path / "sessions.json"
   memories = tmp_path / "memories.json"
   common = (
-    "run",
     "--file",
     str(FIXTURE),
     "--sha256",
     FIXTURE_SHA256,
     "--revision",
     "fixture-v1",
-    "--retriever",
-    "lexical",
-    "--candidates",
-    "3",
   )
-  _command(
-    "longmem.py",
+  _replay(
+    tmp_path,
+    "sessions",
     *common,
-    "--top-k",
-    "2",
-    "--out",
-    str(sessions),
-    "--contexts",
-    str(tmp_path / "sessions-contexts.jsonl"),
+    depth=2,
+    out=sessions,
   )
-  _command(
-    "longmem.py",
+  _replay(
+    tmp_path,
+    "memories",
     *common,
     "--source",
     "memories",
@@ -288,15 +281,49 @@ def _runs(
     str(artifact),
     "--artifact-sha256",
     artifact_sha256,
-    "--top-k",
-    str(memory_top_k),
-    *(("--episodes", str(memory_episodes)) if memory_episodes else ()),
-    "--out",
-    str(memories),
-    "--contexts",
-    str(tmp_path / "memories-contexts.jsonl"),
+    depth=memory_top_k,
+    episodes=memory_episodes,
+    out=memories,
   )
   return sessions, memories
+
+
+def _replay(
+  tmp_path: Path,
+  lane: str,
+  *corpus: str,
+  depth: int,
+  out: Path,
+  episodes: int = 0,
+) -> None:
+  ranking = tmp_path / f"{lane}-ranking.json"
+  _command(
+    "longmem.py",
+    "rank",
+    *corpus,
+    "--retriever",
+    "lexical",
+    "--candidates",
+    "3",
+    *(("--episodes", str(episodes)) if episodes else ()),
+    "--out",
+    str(ranking),
+  )
+  _command(
+    "longmem.py",
+    "select",
+    *corpus,
+    "--ranking",
+    str(ranking),
+    "--ranking-sha256",
+    hashlib.sha256(ranking.read_bytes()).hexdigest(),
+    "--depth",
+    str(depth),
+    "--out",
+    str(out),
+    "--contexts",
+    str(tmp_path / f"{lane}-contexts.jsonl"),
+  )
 
 
 def _qa_pair(
