@@ -1,0 +1,7 @@
+﻿{
+    "commit":  "5d271fe027c7c915accfc5ea9974d02b084e539a",
+    "managed_by":  "scripts/sync-agent-config.ps1",
+    "source":  "https://github.com/drukpa1455/agent-config",
+    "skill":  "debug",
+    "installed_at":  "2026-09-01T19:16:40Z"
+}
